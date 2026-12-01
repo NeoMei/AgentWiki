@@ -128,6 +128,7 @@ model User {
   obsidianInstallations         ObsidianInstallation[]
   humanDeviceCredentialFamilies HumanDeviceCredentialFamily[]
   humanDeviceCredentials        HumanDeviceCredential[]
+  uniHubAppBindings               UniHubAppBinding[]
   unihubIdentityBinding         UniHubIdentityBinding?
   unihubEnrollmentIntent        UniHubEnrollmentIntent?
   collaborationTemplatesCreated CollaborationTemplate[]                   @relation("CollaborationTemplateCreatedBy")
@@ -178,6 +179,16 @@ model UniHubEnrollmentIntent {
   reconcileAfter  DateTime
   mappingObserved Boolean  @default(false)
   user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UniHubAppBinding {
+  namespace String
+  localId   String
+  centralId String
+  user      User   @relation(fields: [localId], references: [id], onDelete: Cascade)
+
+  @@id([namespace, localId])
+  @@unique([namespace, centralId])
 }
 
 model UniHubIdentityBinding {

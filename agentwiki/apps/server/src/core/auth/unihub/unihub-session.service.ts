@@ -1,3 +1,6 @@
+import { randomUUID } from 'node:crypto';
+import { AppLoginClient } from './app-login-client';
+import { RedisService } from '../../../database/redis.service';
 import { ConflictException, Injectable, UnauthorizedException } from '@nestjs/common';
 import type { UniHubIdentityBinding } from '@prisma/client';
 import { PrismaService } from '../../../database/prisma.service';
@@ -8,6 +11,8 @@ export class UniHubSessionService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly client: UniHubClient,
+    private readonly appLogin?: AppLoginClient,
+    private readonly redis?: RedisService,
   ) {}
 
   async bind(userId: string, centralUserId: string, authVersion: number): Promise<void> {
@@ -51,7 +56,23 @@ export class UniHubSessionService {
     return { sid, expiresAt };
   }
 
+  private appSessionKey(sid: string) {
+    return 'auth:unihub:app-session:' + this.appLogin?.namespace + ':' + sid;
+  }
+
+  async openAppSession(userId: string) {
+    if (!this.appLogin?.enabled || !this.redis) throw new UnauthorizedException();
+    const sid = 'app.' + randomUUID();
+    const ttl = 8 * 60 * 60;
+    await this.redis.setStrict(this.appSessionKey(sid), userId, ttl);
+    return { sid, expiresAt: Math.floor(Date.now() / 1000) + ttl };
+  }
+
   async revoke(sid: string, userId: string): Promise<void> {
+    if (sid.startsWith('app.')) {
+      await this.redis?.deleteIfValueMatches(this.appSessionKey(sid), userId);
+      return;
+    }
     await this.prisma.uniHubUserSession.updateMany({
       where: { sid, userId, revokedAt: null },
       data: { revokedAt: new Date(), sourceProofToken: '' },
@@ -59,6 +80,9 @@ export class UniHubSessionService {
   }
 
   async verify(sid: string, userId: string): Promise<boolean> {
+    if (sid.startsWith('app.')) {
+      return this.appLogin?.enabled === true && (await this.redis?.getStrict(this.appSessionKey(sid))) === userId;
+    }
     if (!this.client.allowsLocalUser(userId)) return false;
     const session = await this.prisma.uniHubUserSession.findUnique({
       where: { sid, userId, generation: this.client.sessionGeneration, revokedAt: null, expiresAt: { gt: new Date() } },
