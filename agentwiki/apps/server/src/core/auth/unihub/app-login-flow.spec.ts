@@ -95,3 +95,10 @@ test('bound profile entries open the UniHub console', async () => {
     expect(await f.flow.native({ mode }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
   }
 });
+
+test('explicit original login reaches the workspace when the central service is unavailable', async () => {
+  const f = fixture();
+  f.localLogin();
+  const input = { mode: 'auto', workspaceReturnTo: '/spaces/original' };
+  expect(await f.flow.native(input, f.req, f.response)).toEqual({ redirectUrl: '/spaces/original' });
+});
