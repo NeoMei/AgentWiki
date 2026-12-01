@@ -8,7 +8,7 @@ function fixture() {
   const binding = new Map<string, string>();
   const redis = new Map<string, string>();
   const jwt = new JwtService({ secret: 'isolated-test' });
-  const client = { namespace: 'sample', callback: 'https://wiki.example.test/api/auth/unihub/callback',
+  const client = { namespace: 'sample', origin: 'https://hub.example.test', callback: 'https://wiki.example.test/api/auth/unihub/callback',
     loginURL: (state: string) => 'https://hub.example.test/login?state=' + state,
     exchange: jest.fn().mockResolvedValue({ userId: 'central', localUserId: user.id }) };
   const db = {
@@ -16,7 +16,7 @@ function fixture() {
     uniHubAppBinding: {
       createMany: jest.fn(async ({ data }) => { if (![...binding.values()].includes(data.localId) && !binding.has(data.centralId)) binding.set(data.centralId, data.localId); }),
       findUnique: jest.fn(async ({ where }) => {
-        const localId = binding.get(where.namespace_centralId?.centralId);
+        const localId = where.namespace_localId ? [...binding.values()].find(id => id === where.namespace_localId.localId) : binding.get(where.namespace_centralId?.centralId);
         return localId ? { localId } : null;
       }),
     },
@@ -59,7 +59,8 @@ test('an existing central account needs a native login and explicit confirmation
   const f = fixture();
   f.client.exchange.mockResolvedValue({ userId: 'central' });
   const original = await f.callback();
-  expect(original.searchParams.get('intent')).toEqual('unihub');
+  expect(original.pathname).toBe('/unihub');
+  expect(original.searchParams.get('entry')).toBe('hub');
   expect(f.binding.size).toBe(0);
   await expect(f.flow.native({ mode: 'auto' }, f.req, f.response)).rejects.toThrow();
   f.localLogin();
@@ -84,4 +85,13 @@ test('a stale callback, binding conflict or account state change cannot start a 
   const url = await f.callback();
   f.user.mustChangePassword = true;
   await expect(f.flow.finish({ mode: 'sso', confirmationId: url.searchParams.get('flow')! }, f.req)).rejects.toThrow();
+});
+
+test('bound profile entries open the UniHub console', async () => {
+  const f = fixture();
+  f.localLogin();
+  f.binding.set('central', f.user.id);
+  for (const mode of ['open', 'auto']) {
+    expect(await f.flow.native({ mode }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
+  }
 });

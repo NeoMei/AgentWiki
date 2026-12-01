@@ -51,8 +51,7 @@ export class AppLoginFlow {
     const localId = binding?.localId ?? identity.localUserId;
     if (!localId) {
       await this.save(response, { stage: 'verify', returnTo, centralId: identity.userId });
-      const entry = '/unihub?entry=workspace&returnTo=' + encodeURIComponent(returnTo);
-      response.redirect(303, '/?intent=unihub&returnTo=' + encodeURIComponent(entry) + '#login');
+      response.redirect(303, '/unihub?entry=hub&returnTo=' + encodeURIComponent(returnTo));
       return;
     }
     const user = await this.user(localId);
@@ -63,6 +62,13 @@ export class AppLoginFlow {
 
   async native(input: NativeInput, request: Request, response: Response) {
     const saved = await this.read(request);
+    if (input.mode === 'open' || (saved?.flow.stage !== 'verify' && input.mode === 'auto' && input.workspaceReturnTo === undefined)) {
+      const actor = await this.actor(request);
+      if (actor && await this.db.uniHubAppBinding.findUnique({
+        where: { namespace_localId: { namespace: this.client.namespace, localId: actor.sub } },
+      })) return { redirectUrl: new URL('/console', this.client.origin).href };
+      if (input.mode === 'open') throw new ForbiddenException('AgentWiki account is not linked');
+    }
     if (saved?.flow.stage !== 'verify') {
       return { redirectUrl: '/api/auth/unihub/start?returnTo=' + encodeURIComponent(agentWikiReturnTo(input.workspaceReturnTo ?? '/dashboard')) };
     }
