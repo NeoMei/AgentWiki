@@ -11,7 +11,7 @@ import * as collaborationDatabase from './collaboration-test-database.mjs';
 const requireFromServer = createRequire(new URL('../apps/server/package.json', import.meta.url));
 const { PrismaClient } = requireFromServer('@prisma/client');
 const baseDatabaseUrl = process.env.COLLABORATION_TEST_DATABASE_URL;
-const REVIEWED_MIGRATION_TREE_SHA256 = 'd0f88b1e721db4b31972a6500b758a62444aded05e80904c9ba0e5292e946c06';
+const REVIEWED_MIGRATION_TREE_SHA256 = '33c2b1096754b44a8a94257b6ee1c5b2e570dc322c36fd6739bf5679dc3103d7';
 
 test('Space defaults new rows to no-review without rewriting existing review policies', {
   skip: baseDatabaseUrl ? false : 'COLLABORATION_TEST_DATABASE_URL is not configured',

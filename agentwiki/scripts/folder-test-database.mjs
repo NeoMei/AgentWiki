@@ -24,8 +24,8 @@ const requireFromServer = createRequire(new URL('../apps/server/package.json', i
 const { PrismaClient } = requireFromServer('@prisma/client');
 const SAFE_SCHEMA = /^folder_test_[a-z0-9_]+$/u;
 // Previous corpus review: docs/verification/migration-corpus-20261028-space-review-policy.md.
-// The appended UniHub, personal token and note reply migrations use only schema-local DDL.
-const REVIEWED_MIGRATION_TREE_SHA256 = 'd0f88b1e721db4b31972a6500b758a62444aded05e80904c9ba0e5292e946c06';
+// The appended UniHub, personal token and note reply migrations use only schema-local DDL, as does the new UniHubAppBinding table and index.
+const REVIEWED_MIGRATION_TREE_SHA256 = '33c2b1096754b44a8a94257b6ee1c5b2e570dc322c36fd6739bf5679dc3103d7';
 const DEFAULT_MIGRATIONS_ROOT = fileURLToPath(new URL('../apps/server/prisma/migrations/', import.meta.url));
 const DEFAULT_SCHEMA_PATH = fileURLToPath(new URL('../apps/server/prisma/schema.prisma', import.meta.url));
 const VECTOR_EXTENSION_FRAGMENT = 'CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;';
