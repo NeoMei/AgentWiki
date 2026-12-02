@@ -31,7 +31,7 @@ export class AppLoginFlow {
     const actor = await this.actor(request);
     const namespace = this.client.namespace;
     const bound = actor && Boolean(await this.db.uniHubAppBinding.findUnique({ where: { namespace_localId: { namespace, localId: actor.sub } } }));
-    return { enabled: true, defaultLogin: true, ...(actor ? { bound } : {}) };
+    return { enabled: true, defaultLogin: true, ...(actor ? { bound } : {}), ...(bound ? { consoleUrl: this.consoleUrl } : {}) };
   }
 
   async start(response: Response, returnTo: unknown) {
@@ -77,7 +77,7 @@ export class AppLoginFlow {
       const actor = await this.actor(request);
       if (actor && await this.db.uniHubAppBinding.findUnique({
         where: { namespace_localId: { namespace: this.client.namespace, localId: actor.sub } },
-      })) return { redirectUrl: new URL('/console', this.client.origin).href };
+      })) return { redirectUrl: this.consoleUrl };
       if (input.mode === 'open') throw new ForbiddenException('AgentWiki account is not linked');
     }
     if (saved?.flow.stage !== 'verify') {
@@ -134,6 +134,10 @@ export class AppLoginFlow {
     response.clearCookie(cookie, this.cookieOptions());
   }
 
+  private get consoleUrl() {
+    return new URL('/console', this.client.origin).href;
+  }
+
   private async actor(request: Request) {
     const header = request.headers.authorization;
     if (!header?.startsWith('Bearer ')) return null;
@@ -176,7 +180,12 @@ export class AppLoginFlow {
     await this.redis.setStrict(key, JSON.stringify(flow), ttl);
     response.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     response.cookie(cookie, id, { ...this.cookieOptions(), maxAge: ttl * 1000 });
-    return '/unihub?continue=1&flow=' + key.slice(-64) + '&returnTo=' + encodeURIComponent(flow.returnTo);
+    const confirmationId = key.slice(-64);
+    if (flow.stage === 'sso') {
+      const target = new URL(flow.returnTo, 'https://agentwiki.invalid');
+      return target.pathname + target.search + '#aw-sso=' + confirmationId + target.hash;
+    }
+    return '/unihub?continue=1&flow=' + confirmationId + '&returnTo=' + encodeURIComponent(flow.returnTo);
   }
 
   private async read(request: Request) {

@@ -10,6 +10,17 @@
   </head>
   <body>
     <div id="root"></div>
+    <template id="sso-startup">
+      <main class="sso-progress">
+        <img src="/brand/agentwiki-knot-v2.png" width="40" height="40" alt="" />
+        <progress aria-label="AgentWiki"></progress>
+      </main>
+    </template>
+    <script>
+      if (location.hash.startsWith('#aw-sso=')) {
+        document.getElementById('root').append(document.getElementById('sso-startup').content);
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

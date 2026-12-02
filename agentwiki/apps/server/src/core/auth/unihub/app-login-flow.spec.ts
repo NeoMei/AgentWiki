@@ -44,7 +44,9 @@ test('verified migration and repeat login both issue a session for the original 
   const f = fixture();
   for (let i = 0; i < 2; i++) {
     const url = await f.callback();
-    const id = url.searchParams.get('flow')!;
+    expect(url.pathname + url.search).toBe('/space/original?tab=wiki');
+    expect(url.hash).toMatch(/^#aw-sso=[a-f0-9]{64}#page$/);
+    const id = url.hash.slice(8, 72);
     f.req.query = { flow: id };
     expect(await f.flow.pending(f.req)).toMatchObject({ mode: 'sso' });
     expect(await f.flow.finish({ mode: 'sso', confirmationId: id }, f.req)).toMatchObject({
@@ -84,13 +86,14 @@ test('a stale callback, binding conflict or account state change cannot start a 
   f.binding.clear();
   const url = await f.callback();
   f.user.mustChangePassword = true;
-  await expect(f.flow.finish({ mode: 'sso', confirmationId: url.searchParams.get('flow')! }, f.req)).rejects.toThrow();
+  await expect(f.flow.finish({ mode: 'sso', confirmationId: url.hash.slice(8, 72) }, f.req)).rejects.toThrow();
 });
 
 test('bound profile entries open the UniHub console', async () => {
   const f = fixture();
   f.localLogin();
   f.binding.set('central', f.user.id);
+  expect(await f.flow.status(f.req)).toMatchObject({ bound: true, consoleUrl: 'https://hub.example.test/console' });
   for (const mode of ['open', 'auto']) {
     expect(await f.flow.native({ mode }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
   }

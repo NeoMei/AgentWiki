@@ -8,6 +8,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { ModalDialog } from '../../components/ModalDialog';
 import { UserAvatar } from '../../components/UserAvatar';
 import { AgentStatusBadge, type AgentConnectionStatus } from '../agent/AgentStatusBadge';
+import { uniHubRedirectUrl } from '../auth/unihubNavigation';
 import { useUniHubStatus } from '../auth/useUniHubStatus';
 
 interface OwnedAgent extends AgentConnectionStatus {
@@ -20,6 +21,7 @@ interface OwnedAgent extends AgentConnectionStatus {
 export const Profile: React.FC = () => {
   const { token, user, login } = useAuth();
   const uniHubStatus = useUniHubStatus(token, Boolean(token));
+  const consoleUrl = uniHubStatus?.bound && uniHubRedirectUrl(uniHubStatus.consoleUrl);
   const { t } = useLanguage();
   const [formData, setFormData] = useState({ name: '', email: '' });
   const [loading, setLoading] = useState(true);
@@ -179,7 +181,9 @@ export const Profile: React.FC = () => {
         <Link to="/guide/obsidian" className="text-sm text-blue-600">{t('nav.obsidian')} →</Link>
         {uniHubStatus?.enabled ? (
           <>
-            <Link to="/unihub?entry=hub" className="text-sm text-blue-600">{t('unihub.open')}</Link>
+            {consoleUrl
+              ? <a href={consoleUrl} className="text-sm text-blue-600">{t('unihub.open')}</a>
+              : <Link to="/unihub?entry=hub" className="text-sm text-blue-600">{t('unihub.open')}</Link>}
             <Link to="/unihub" className="text-sm text-blue-600">{t('unihub.manage')}</Link>
           </>
         ) : null}

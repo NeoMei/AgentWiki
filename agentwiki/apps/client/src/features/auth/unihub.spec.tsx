@@ -513,6 +513,40 @@ describe('UniHub browser flows', () => {
     }));
   });
 
+  it('completes a direct return on its destination without showing the connection card', async () => {
+    let resolveFinish!: (result: unknown) => void;
+    mockApi(({ url }) => {
+      if (url === '/auth/unihub/pending') return { mode: 'sso', confirmationId };
+      if (url === '/auth/unihub/finish') return new Promise(resolve => { resolveFinish = resolve; });
+      return { enabled: true, defaultLogin: true };
+    });
+    const router = openRoute('/guide/obsidian#aw-sso=' + confirmationId + '#connect');
+    await waitFor(() => expect(resolveFinish).toBeDefined());
+    expect(router.state.location.pathname).toBe('/guide/obsidian');
+    expect(screen.getByRole('progressbar')).toBeVisible();
+    expect(screen.queryByRole('heading', { name: 'UniHub' })).not.toBeInTheDocument();
+    await act(async () => resolveFinish({ access_token: 'sso-token', user: centerUser, returnTo: '/guide/obsidian#connect' }));
+    await waitFor(() => expect(router.state.location.hash).toBe('#connect'));
+    expect(localStorage.getItem('token')).toBe('sso-token');
+  });
+
+  it('waits for an explicit account switch on a direct return', async () => {
+    seedSession();
+    const adapter = mockApi(({ url }) => url === '/auth/unihub/pending'
+      ? { mode: 'sso', confirmationId, sameUser: false } : { enabled: true });
+    openRoute('/dashboard#aw-sso=' + confirmationId);
+    expect(await screen.findByRole('button', { name: 'Switch AgentWiki account' })).toBeVisible();
+    expect(adapter.mock.calls.some(([request]) => request.url === '/auth/unihub/finish')).toBe(false);
+  });
+
+  it('links a bound profile directly to the configured console', async () => {
+    seedSession();
+    mockApi(({ url }) => url === '/auth/unihub/status'
+      ? { enabled: true, bound: true, consoleUrl: 'https://hub.example.test/console' } : {});
+    openRoute('/profile');
+    expect(await screen.findByRole('link', { name: 'Open UniHub' })).toHaveAttribute('href', 'https://hub.example.test/console');
+  });
+
   it('offers connection management from the authenticated profile', async () => {
     seedSession();
     mockApi(({ url }) => url === '/auth/unihub/status' ? { enabled: true } : {});

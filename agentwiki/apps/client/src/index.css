@@ -1,5 +1,10 @@
 @import "tailwindcss";
 
+.sso-progress { min-height: 100dvh; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; position: relative; }
+.sso-progress progress { width: 88px; height: 4px; accent-color: #2563eb; }
+.sso-progress a { position: absolute; top: calc(50% + 50px); }
+
+
 /* A continuous document surface; wide-screen rails reserve only their visible space. */
 .document-page { width: 100%; min-width: 0; min-height: calc(100dvh - 112px); background: white; --document-gutter: 24px; }
 .document-toolbar { min-height: calc(3rem + 1px); padding: 6px var(--document-gutter, 32px); }

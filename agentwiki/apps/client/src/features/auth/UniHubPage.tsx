@@ -10,6 +10,7 @@ import { useLanguage } from '../../context/LanguageContext';
 import { useDirtyNavigationGuard } from '../space-workspace/workspaceNavigation';
 import { safeReturnTo } from './safeReturnTo';
 import { safeUniHubReturnTo, uniHubEntryHref, uniHubOriginalLoginHref, uniHubRedirectUrl, uniHubStartHref } from './unihubNavigation';
+import { SignInProgress } from './SignInProgress';
 import { useUniHubStatus } from './useUniHubStatus';
 
 type ReauthMode = 'link' | 'enroll';
@@ -133,6 +134,7 @@ function UniHubCard({ children }: { children: ReactNode }) {
 }
 
 interface UniHubFlowProps {
+  directReturn: boolean;
   bound?: boolean;
   nativeEntry: boolean;
   workspaceEntry: boolean;
@@ -145,7 +147,7 @@ interface UniHubFlowProps {
   returnTo: string | null;
 }
 
-function UniHubFlow({ bound, nativeEntry, workspaceEntry, workspaceChoice, workspaceSignIn, continuing, confirmationId, callbackSession, failed, returnTo }: UniHubFlowProps) {
+function UniHubFlow({ directReturn, bound, nativeEntry, workspaceEntry, workspaceChoice, workspaceSignIn, continuing, confirmationId, callbackSession, failed, returnTo }: UniHubFlowProps) {
   const { token, user, login } = useAuth();
   const { t } = useLanguage();
   const navigate = useNavigate();
@@ -341,6 +343,12 @@ function UniHubFlow({ bound, nativeEntry, workspaceEntry, workspaceChoice, works
   const visibleError = callbackChanged ? t('unihub.sessionChanged')
     : error || (pending === null ? t('unihub.pendingFailed') : failed ? t('unihub.callbackFailed') : '');
 
+  if (directReturn && !visibleError && !finishFailed && (pending === undefined || autoFinish)) {
+    return <SignInProgress>{!departing && (
+      <Link to={backTo} replace onClick={leave} className="text-sm text-blue-700 hover:underline">{t('common.cancel')}</Link>
+    )}</SignInProgress>;
+  }
+
   return (
     <UniHubCard>
       {visibleError ? (
@@ -431,14 +439,16 @@ function UniHubFlow({ bound, nativeEntry, workspaceEntry, workspaceChoice, works
   );
 }
 
-export default function UniHubPage() {
+export default function UniHubPage({ workspaceCallback }: {
+  workspaceCallback?: { confirmationId: string; returnTo: string };
+}) {
   const { token, user } = useAuth();
   const { t } = useLanguage();
   const location = useLocation();
-  const query = new URLSearchParams(location.search);
-  const returnTo = safeUniHubReturnTo(query.get('returnTo'));
-  const continuing = query.get('continue') === '1';
-  const flow = query.get('flow');
+  const query = new URLSearchParams(workspaceCallback ? '' : location.search);
+  const returnTo = workspaceCallback?.returnTo ?? safeUniHubReturnTo(query.get('returnTo'));
+  const continuing = Boolean(workspaceCallback) || query.get('continue') === '1';
+  const flow = workspaceCallback?.confirmationId ?? query.get('flow');
   const confirmationId = flow && /^[a-f0-9]{64}$/.test(flow) ? flow : null;
   const hubEntry = query.get('entry') === 'hub';
   const requestedWorkspaceEntry = query.get('entry') === 'workspace';
@@ -447,7 +457,7 @@ export default function UniHubPage() {
   const status = useUniHubStatus(continuing ? null : token, callbackSession !== 'changed');
 
   if (callbackSession !== 'changed') {
-    if (!status) return <div role="status" className="py-8 text-center text-gray-500">{t('common.loading')}</div>;
+    if (!status) return workspaceCallback ? <SignInProgress /> : <div role="status" className="py-8 text-center text-gray-500">{t('common.loading')}</div>;
     if (!status.enabled) return <Navigate to={returnTo ?? (token ? '/dashboard' : '/')} replace />;
   }
   const workspaceEntry = requestedWorkspaceEntry && status?.defaultLogin === true;
@@ -464,7 +474,7 @@ export default function UniHubPage() {
     return <Navigate to={uniHubOriginalLoginHref(returnTo, workspaceEntry)} replace />;
   }
 
-  return <UniHubFlow key={location.key} bound={status?.bound} nativeEntry={nativeEntry} workspaceEntry={workspaceEntry}
+  return <UniHubFlow directReturn={Boolean(workspaceCallback)} key={location.key} bound={status?.bound} nativeEntry={nativeEntry} workspaceEntry={workspaceEntry}
     workspaceChoice={workspaceChoice} workspaceSignIn={workspaceSignIn} continuing={continuing} confirmationId={confirmationId}
     callbackSession={callbackSession} failed={query.get('error') === 'login'} returnTo={returnTo} />;
 }
