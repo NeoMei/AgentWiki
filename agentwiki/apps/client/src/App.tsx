@@ -4,7 +4,8 @@ import { RouterProvider, Routes, Route, Navigate, createBrowserRouter, createMem
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { safeUniHubReturnTo } from './features/auth/unihubNavigation';
+import { SignInProgress } from './features/auth/SignInProgress';
+import { safeUniHubReturnTo, workspaceSignInCallback } from './features/auth/unihubNavigation';
 const GuideLayout = lazy(() => import('./features/guide/GuideLayout').then((module) => ({ default: module.GuideLayout })));
 import {
   SpaceWorkspaceProvider,
@@ -108,7 +109,11 @@ export const ProtectedRoute: React.FC<{ children: React.ReactNode; allowSignedOu
 };
 
 const AppRoutes: React.FC = () => {
+  const callback = workspaceSignInCallback(useLocation());
   const { user } = useAuth();
+  if (callback) {
+    return <Suspense fallback={<SignInProgress />}><UniHubPage workspaceCallback={callback} /></Suspense>;
+  }
   const workspaceUserId = typeof user?.id === 'string' && user.id ? user.id : 'authenticated';
   return (
     <AgentSessionRegistryProvider key={workspaceUserId} userId={workspaceUserId}>

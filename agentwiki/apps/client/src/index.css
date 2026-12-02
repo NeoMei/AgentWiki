@@ -1,5 +1,14 @@
 @import "tailwindcss";
 
+.sso-progress { position: relative; min-height: 100dvh; background: #f9fafb; }
+.sso-progress header { min-height: 58px; padding: 12px clamp(8px, 2vw, 16px); display: flex; align-items: center; justify-content: space-between; background: white; border-bottom: 1px solid #e5e7eb; }
+.sso-progress progress { position: absolute; top: 57px; left: 0; width: 100%; height: 2px; accent-color: #2563eb; }
+.sso-placeholder { margin: 32px auto; padding: 0 16px; max-width: 80rem; }
+.sso-placeholder i { display: block; height: 12px; margin-bottom: 12px; border-radius: 4px; background: #e5e7eb; }
+.sso-placeholder i:first-child { width: 9rem; height: 24px; }
+.sso-placeholder i:nth-child(2) { width: min(60%, 19rem); }
+.sso-placeholder i:last-child { margin-top: 32px; width: min(100%, 26rem); height: 80px; background: #f1f3f5; }
+
 /* A continuous document surface; wide-screen rails reserve only their visible space. */
 .document-page { width: 100%; min-width: 0; min-height: calc(100dvh - 112px); background: white; --document-gutter: 24px; }
 .document-toolbar { min-height: calc(3rem + 1px); padding: 6px var(--document-gutter, 32px); }
