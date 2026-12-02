@@ -114,3 +114,15 @@ test('an exchange failure returns to the existing login choices and consumes the
   await expect(f.flow.callback(f.req, f.response)).rejects.toThrow();
   expect(f.client.exchange).toHaveBeenCalledTimes(1);
 });
+
+test('choosing original login abandons a pending link in another tab', async () => {
+  const f = fixture();
+  f.client.exchange.mockResolvedValue({ userId: 'central' });
+  await f.callback();
+  f.localLogin();
+  expect(await f.flow.native({ mode: 'auto', workspaceReturnTo: '/profile' }, f.req, f.response))
+    .toEqual({ redirectUrl: '/profile' });
+  const next = await f.flow.native({ mode: 'auto' }, f.req, f.response);
+  expect(next.redirectUrl).toContain('/api/auth/unihub/start?');
+  expect(f.binding.size).toBe(0);
+});

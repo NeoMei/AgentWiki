@@ -69,6 +69,10 @@ export class AppLoginFlow {
 
   async native(input: NativeInput, request: Request, response: Response) {
     const saved = await this.read(request);
+    if (input.mode === 'auto' && input.workspaceReturnTo !== undefined && await this.actor(request)) {
+      if (saved) await this.redis.deleteIfValueMatches(saved.key, saved.raw);
+      return { redirectUrl: agentWikiReturnTo(input.workspaceReturnTo) };
+    }
     if (input.mode === 'open' || (saved?.flow.stage !== 'verify' && input.mode === 'auto' && input.workspaceReturnTo === undefined)) {
       const actor = await this.actor(request);
       if (actor && await this.db.uniHubAppBinding.findUnique({
@@ -77,9 +81,6 @@ export class AppLoginFlow {
       if (input.mode === 'open') throw new ForbiddenException('AgentWiki account is not linked');
     }
     if (saved?.flow.stage !== 'verify') {
-      if (input.mode === 'auto' && input.workspaceReturnTo !== undefined && await this.actor(request)) {
-        return { redirectUrl: agentWikiReturnTo(input.workspaceReturnTo) };
-      }
       return { redirectUrl: '/api/auth/unihub/start?returnTo=' + encodeURIComponent(agentWikiReturnTo(input.workspaceReturnTo ?? '/dashboard')) };
     }
     const actor = await this.actor(request);
