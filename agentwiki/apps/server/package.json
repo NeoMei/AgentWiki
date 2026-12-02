@@ -1,6 +1,6 @@
 {
   "name": "@agentwiki/server",
-  "version": "0.12.81",
+  "version": "0.12.82",
   "scripts": {
     "build": "nest build",
     "start": "nest start",
