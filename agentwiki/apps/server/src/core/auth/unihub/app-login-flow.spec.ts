@@ -102,3 +102,15 @@ test('explicit original login reaches the workspace when the central service is 
   const input = { mode: 'auto', workspaceReturnTo: '/spaces/original' };
   expect(await f.flow.native(input, f.req, f.response)).toEqual({ redirectUrl: '/spaces/original' });
 });
+
+test('an exchange failure returns to the existing login choices and consumes the original state', async () => {
+  const f = fixture();
+  f.client.exchange.mockRejectedValueOnce(new Error('expired'));
+  const target = await f.callback();
+  expect(target.pathname).toBe('/unihub');
+  expect(target.searchParams.get('error')).toBe('workspace');
+  expect(target.searchParams.get('returnTo')).toBe('/space/original?tab=wiki#page');
+  expect(f.binding.size).toBe(0);
+  await expect(f.flow.callback(f.req, f.response)).rejects.toThrow();
+  expect(f.client.exchange).toHaveBeenCalledTimes(1);
+});

@@ -5,7 +5,7 @@ import type { Request, Response } from 'express';
 import { PrismaService } from '../../../database/prisma.service';
 import { RedisService } from '../../../database/redis.service';
 import { AuthService } from '../auth.service';
-import { AppLoginClient } from './app-login-client';
+import { AppLoginClient, type AppLoginIdentity } from './app-login-client';
 import { agentWikiReturnTo } from './unihub-client';
 import { fingerprintNativeJwt } from './unihub-native-session.service';
 import { UniHubSessionService } from './unihub-session.service';
@@ -45,7 +45,14 @@ export class AppLoginFlow {
     if (saved?.flow.stage !== 'start' || saved.flow.state !== request.query.state) throw new BadRequestException('Invalid UniHub callback');
     await this.consume(saved);
     const { returnTo } = saved.flow;
-    const identity = await this.client.exchange(request.query.code);
+    let identity: AppLoginIdentity;
+    try {
+      identity = await this.client.exchange(request.query.code);
+    } catch {
+      response.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
+      response.redirect(303, '/unihub?error=workspace&returnTo=' + encodeURIComponent(returnTo));
+      return;
+    }
     const binding = await this.binding(identity.userId);
     if (binding && identity.localUserId && binding.localId !== identity.localUserId) throw new ConflictException('UniHub binding conflicts');
     const localId = binding?.localId ?? identity.localUserId;
