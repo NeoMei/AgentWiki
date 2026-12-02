@@ -1,3 +1,4 @@
+import { AppLoginFlow } from './app-login-flow';
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header,
   HttpCode, NotFoundException, Post, Query, Req, Res, ServiceUnavailableException, UnauthorizedException,
@@ -86,11 +87,13 @@ export class UniHubController {
     private readonly auth: AuthService,
     private readonly jwt: JwtService,
     private readonly nativeSessions: UniHubNativeSessionService,
+    private readonly appLogin?: AppLoginFlow,
   ) {}
 
   @Get('status')
   @Header('Cache-Control', 'no-store')
   async status(@Req() request: Request) {
+    if (this.appLogin?.client.enabled) return this.appLogin.status(request);
     if (!this.client.enabled || !this.client.hasPilotUsers) return { enabled: false };
     const enabled = { enabled: true, ...(this.client.defaultLogin ? { defaultLogin: true } : {}) };
     const credential = this.bearer(request);
@@ -106,6 +109,7 @@ export class UniHubController {
   @Get('start')
   async start(@Query('returnTo') returnTo: unknown, @Res() response: Response,
     @Query('mode') mode?: unknown, @Query('prompt') prompt?: unknown) {
+    if (this.appLogin?.client.enabled) return this.appLogin.start(response, returnTo);
     this.requireEnabled();
     await this.beginSSO(response, agentWikiReturnTo(returnTo), this.client.defaultLogin && mode === 'workspace', prompt === 'login');
   }
@@ -123,6 +127,7 @@ export class UniHubController {
   @Post('native')
   @HttpCode(200)
   async native(@Body() input: NativeRequest, @Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    if (this.appLogin?.client.enabled) return this.appLogin.native(input, request, response);
     this.requireEnabled();
     const credential = this.bearer(request);
     const automatic = input.mode === 'auto';
@@ -176,6 +181,7 @@ export class UniHubController {
 
   @Get('callback')
   async callback(@Req() request: Request, @Res() response: Response) {
+    if (this.appLogin?.client.enabled) return this.appLogin.callback(request, response);
     this.requireEnabled();
     this.privateResponse(response);
     const saved = await this.read(request);
@@ -228,6 +234,7 @@ export class UniHubController {
   @Post('finish')
   @HttpCode(200)
   async finish(@Body() input: FinishRequest, @Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    if (this.appLogin?.client.enabled) return this.appLogin.finish(input, request);
     this.requireEnabled();
     this.privateResponse(response);
     const saved = await this.read(request);
@@ -282,6 +289,7 @@ export class UniHubController {
   @Get('pending')
   @Header('Cache-Control', 'no-store')
   async pending(@Req() request: Request) {
+    if (this.appLogin?.client.enabled) return this.appLogin.pending(request);
     this.requireEnabled();
     const saved = await this.read(request);
     if (!saved?.flow.code || saved.flow.mode === 'handoff') throw new BadRequestException('No pending UniHub login');
@@ -324,6 +332,7 @@ export class UniHubController {
   @Post('logout')
   @HttpCode(204)
   async logout(@Req() request: Request, @Res({ passthrough: true }) response: Response) {
+    if (this.appLogin?.client.enabled) await this.appLogin.logout(request, response);
     const credential = this.bearer(request);
     if (credential?.unihubSid) {
       await this.sessions.revoke(credential.unihubSid, credential.sub);
