@@ -3,8 +3,8 @@ import { BrandMark } from '../../components/BrandMark';
 
 export function SignInProgress({ children }: { children?: ReactNode }) {
   return <main className="sso-progress">
-    <BrandMark size={40} />
+    <header><BrandMark />{children}</header>
+    <div className="sso-placeholder" aria-hidden="true"><i /><i /><i /></div>
     <progress aria-label="AgentWiki" />
-    {children}
   </main>;
 }
