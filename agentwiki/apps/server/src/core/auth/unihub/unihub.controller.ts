@@ -53,6 +53,11 @@ class NativeRequest {
   @IsString()
   @MaxLength(1024)
   workspaceReturnTo?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(1024)
+  linkReturnTo?: string;
 }
 
 class FinishRequest {
