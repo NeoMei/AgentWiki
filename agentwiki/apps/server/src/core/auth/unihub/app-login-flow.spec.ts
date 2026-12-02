@@ -12,7 +12,14 @@ function fixture() {
     loginURL: (state: string) => 'https://hub.example.test/login?state=' + state,
     exchange: jest.fn().mockResolvedValue({ userId: 'central', localUserId: user.id }) };
   const db = {
-    user: { findUnique: jest.fn(async ({ where }) => !user.mustChangePassword && where.id === user.id ? user : null) },
+    user: {
+      findFirst: jest.fn(async ({ where }) => where.email.equals === user.email ? user : null),
+      create: jest.fn(async ({ data }) => {
+        const { centralId } = data.uniHubAppBindings.create;
+        binding.set(centralId, 'new-user');
+        return { id: 'new-user' };
+      }),
+      findUnique: jest.fn(async ({ where }) => !user.mustChangePassword && where.id === user.id ? user : where.id === 'new-user' ? { ...user, id: 'new-user' } : null) },
     uniHubAppBinding: {
       createMany: jest.fn(async ({ data }) => { if (![...binding.values()].includes(data.localId) && !binding.has(data.centralId)) binding.set(data.centralId, data.localId); }),
       findUnique: jest.fn(async ({ where }) => {
@@ -21,7 +28,7 @@ function fixture() {
       }),
     },
   };
-  const flow = new AppLoginFlow(client as never, db as never, {
+  const flow = new AppLoginFlow(client as never, { ...db, $transaction: (work: (tx: typeof db) => Promise<unknown>) => work(db) } as never, {
     setStrict: (key: string, value: string) => redis.set(key, value), getStrict: (key: string) => redis.get(key),
     deleteIfValueMatches: (key: string, value: string) => redis.get(key) === value && redis.delete(key),
   } as never, { signToken: () => 'wiki-session', validateJwtUser: () => ({ userId: user.id, authVersion: 3 }) } as never,
@@ -36,7 +43,7 @@ function fixture() {
     await flow.callback(req, response);
     return new URL(redirect.mock.lastCall[1], 'https://wiki.example.test');
   }
-  return { flow, binding, user, client, req, response, redirect, callback,
+  return { flow, binding, db, user, client, req, response, redirect, callback,
     localLogin: () => { req.headers.authorization = 'Bearer ' + jwt.sign({ sub: user.id, authVersion: 3 }); } };
 }
 
@@ -94,9 +101,10 @@ test('bound profile entries open the UniHub console', async () => {
   f.localLogin();
   f.binding.set('central', f.user.id);
   expect(await f.flow.status(f.req)).toMatchObject({ bound: true, consoleUrl: 'https://hub.example.test/console' });
-  for (const mode of ['open', 'auto']) {
-    expect(await f.flow.native({ mode }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
-  }
+  expect(await f.flow.native({ mode: 'open' }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
+  expect(await f.flow.native({ mode: 'auto' }, f.req, f.response)).toEqual({ redirectUrl: 'https://hub.example.test/console' });
+  expect((await f.flow.native({ mode: 'auto', linkReturnTo: '/profile' }, f.req, f.response)).redirectUrl)
+    .toBe('/api/auth/unihub/start?returnTo=%2Fprofile');
 });
 
 test('explicit original login reaches the workspace when the central service is unavailable', async () => {
@@ -114,7 +122,8 @@ test('an exchange failure returns to the existing login choices and consumes the
   expect(target.searchParams.get('error')).toBe('workspace');
   expect(target.searchParams.get('returnTo')).toBe('/space/original?tab=wiki#page');
   expect(f.binding.size).toBe(0);
-  await expect(f.flow.callback(f.req, f.response)).rejects.toThrow();
+  await f.flow.callback(f.req, f.response);
+  expect(f.redirect).toHaveBeenLastCalledWith(303, '/unihub?error=workspace&returnTo=%2Fdashboard');
   expect(f.client.exchange).toHaveBeenCalledTimes(1);
 });
 
@@ -127,5 +136,31 @@ test('choosing original login abandons a pending link in another tab', async () 
     .toEqual({ redirectUrl: '/profile' });
   const next = await f.flow.native({ mode: 'auto' }, f.req, f.response);
   expect(next.redirectUrl).toContain('/api/auth/unihub/start?');
+  expect(f.binding.size).toBe(0);
+});
+
+test('verified new registration creates a local profile and returns to the same page on browser retry', async () => {
+  const f = fixture();
+  f.client.exchange.mockResolvedValue({ userId: 'central', registrationEmail: 'new@example.test' });
+  const url = await f.callback();
+  const callbackQuery = f.req.query;
+  const id = url.hash.slice(8, 72);
+  expect(url.pathname).toBe('/space/original');
+  await f.flow.callback(f.req, f.response);
+  expect(f.redirect.mock.lastCall[1]).toBe(url.pathname + url.search + url.hash);
+  expect((await f.flow.finish({ mode: 'sso', confirmationId: id }, f.req)).user.id).toBe('new-user');
+  f.req.query = callbackQuery;
+  await f.flow.callback(f.req, f.response);
+  expect(f.redirect).toHaveBeenLastCalledWith(303, '/space/original?tab=wiki#page');
+  expect(f.client.exchange).toHaveBeenCalledTimes(1);
+  expect(f.db.user.create).toHaveBeenCalledTimes(1);
+  await expect(f.flow.finish({ mode: 'sso', confirmationId: id }, f.req)).rejects.toThrow();
+});
+
+test('a verified registration matching an original email still requires proof of that account', async () => {
+  const f = fixture();
+  f.client.exchange.mockResolvedValue({ userId: 'central', registrationEmail: f.user.email.toUpperCase() });
+  expect((await f.callback()).searchParams.get('entry')).toBe('hub');
+  expect(f.db.user.create).not.toHaveBeenCalled();
   expect(f.binding.size).toBe(0);
 });

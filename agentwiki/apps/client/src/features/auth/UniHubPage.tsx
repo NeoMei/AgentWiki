@@ -245,6 +245,7 @@ function UniHubFlow({ directReturn, bound, nativeEntry, workspaceEntry, workspac
       } : {
         mode: action,
         ...(workspaceEntry ? { workspaceReturnTo: returnTo ?? '/dashboard' } : {}),
+        ...(nativeEntry && !workspaceEntry && returnTo ? { linkReturnTo: returnTo } : {}),
         ...(action !== 'open' && password ? { password } : {}),
       };
       const { data } = await api.post<FinishResult>(finish ? '/auth/unihub/finish' : '/auth/unihub/native', body, {
@@ -303,7 +304,7 @@ function UniHubFlow({ directReturn, bound, nativeEntry, workspaceEntry, workspac
       submission.current = null;
       if (alive.current && !cancelled.current) setBusy(false);
     }
-  }, [bound, confirmationId, destination, finishFailed, login, navigate, pending, returnTo, switchRequired, t, token, workspaceEntry]);
+  }, [bound, confirmationId, destination, finishFailed, login, nativeEntry, navigate, pending, returnTo, switchRequired, t, token, workspaceEntry]);
 
   useEffect(() => {
     if (autoAttempted.current) return;

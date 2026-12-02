@@ -1,10 +1,12 @@
 import { BadGatewayException, BadRequestException, Injectable, ServiceUnavailableException } from '@nestjs/common';
+import { isEmail } from 'class-validator';
 import { ConfigService } from '@nestjs/config';
 import { createHash } from 'node:crypto';
 
 export interface AppLoginIdentity {
   userId: string;
   localUserId?: string;
+  registrationEmail?: string;
 }
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -59,7 +61,8 @@ export class AppLoginClient {
     if (response.status === 400) throw new BadRequestException('Expired UniHub code');
     if (!response.ok) throw new BadGatewayException('UniHub login unavailable');
     const result = await response.json().catch(() => null) as AppLoginIdentity | null;
-    if (!result || !uuid.test(result.userId) || (result.localUserId !== undefined &&
+    if (!result || !uuid.test(result.userId) || (result.registrationEmail !== undefined &&
+        (typeof result.registrationEmail !== 'string' || result.registrationEmail.length > 254 || !isEmail(result.registrationEmail))) || (result.localUserId !== undefined &&
         (typeof result.localUserId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(result.localUserId)))) {
       throw new BadGatewayException('Invalid UniHub identity');
     }

@@ -11,15 +11,17 @@ import { fingerprintNativeJwt } from './unihub-native-session.service';
 import { UniHubSessionService } from './unihub-session.service';
 
 const cookie = 'agentwiki_app_login';
-const ttl = 300;
+const confirmationTtl = 5 * 60;
+const registrationTtl = 30 * 60;
 const secret = () => randomBytes(32).toString('base64url');
-type Flow = { returnTo: string } & (
+type Flow = { returnTo: string; state?: string } & (
   | { stage: 'start'; state: string }
+  | { stage: 'done' }
   | { stage: 'verify'; centralId: string }
   | { stage: 'link'; centralId: string; localId: string; version: number; fingerprint: string }
   | { stage: 'sso'; centralId: string; localId: string; version: number }
 );
-type NativeInput = { mode: string; password?: string; workspaceReturnTo?: string };
+type NativeInput = { mode: string; password?: string; workspaceReturnTo?: string; linkReturnTo?: string };
 type FinishInput = { mode: string; confirmationId: string; centralUserId?: string; requireSameUser?: boolean; confirmAccountSwitch?: boolean };
 
 @Injectable()
@@ -41,10 +43,21 @@ export class AppLoginFlow {
   }
 
   async callback(request: Request, response: Response) {
+    response.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     const saved = await this.read(request);
-    if (saved?.flow.stage !== 'start' || saved.flow.state !== request.query.state) throw new BadRequestException('Invalid UniHub callback');
+    if (!saved) {
+      response.redirect(303, '/unihub?error=workspace&returnTo=%2Fdashboard');
+      return;
+    }
+    if (!saved.flow.state || saved.flow.state !== request.query.state) throw new BadRequestException('Invalid UniHub callback');
+    if (saved.flow.stage !== 'start') {
+      // A retried browser form can return after the first exchange. Only
+      // restore navigation. The original confirmation is still single-use.
+      response.redirect(303, this.destination(saved.flow, saved.id));
+      return;
+    }
     await this.consume(saved);
-    const { returnTo } = saved.flow;
+    const { returnTo, state } = saved.flow;
     let identity: AppLoginIdentity;
     try {
       identity = await this.client.exchange(request.query.code);
@@ -55,15 +68,16 @@ export class AppLoginFlow {
     }
     const binding = await this.binding(identity.userId);
     if (binding && identity.localUserId && binding.localId !== identity.localUserId) throw new ConflictException('UniHub binding conflicts');
-    const localId = binding?.localId ?? identity.localUserId;
+    const localId = binding?.localId ?? identity.localUserId ??
+      (identity.registrationEmail && await this.registerNewUser(identity.userId, identity.registrationEmail));
     if (!localId) {
-      await this.save(response, { stage: 'verify', returnTo, centralId: identity.userId });
-      response.redirect(303, '/unihub?entry=hub&returnTo=' + encodeURIComponent(returnTo));
+      const next = await this.save(response, { stage: 'verify', state, returnTo, centralId: identity.userId });
+      response.redirect(303, next);
       return;
     }
     const user = await this.user(localId);
-    if (!binding) await this.bind(localId, identity.userId);
-    const next = await this.save(response, { stage: 'sso', localId, version: user.authVersion, centralId: identity.userId, returnTo });
+    if (!binding && identity.localUserId) await this.bind(localId, identity.userId);
+    const next = await this.save(response, { stage: 'sso', state, localId, version: user.authVersion, centralId: identity.userId, returnTo });
     response.redirect(303, next);
   }
 
@@ -73,7 +87,8 @@ export class AppLoginFlow {
       if (saved) await this.redis.deleteIfValueMatches(saved.key, saved.raw);
       return { redirectUrl: agentWikiReturnTo(input.workspaceReturnTo) };
     }
-    if (input.mode === 'open' || (saved?.flow.stage !== 'verify' && input.mode === 'auto' && input.workspaceReturnTo === undefined)) {
+    const profileEntry = input.mode === 'auto' && input.linkReturnTo === undefined && input.workspaceReturnTo === undefined;
+    if (input.mode === 'open' || (profileEntry && saved?.flow.stage !== 'verify')) {
       const actor = await this.actor(request);
       if (actor && await this.db.uniHubAppBinding.findUnique({
         where: { namespace_localId: { namespace: this.client.namespace, localId: actor.sub } },
@@ -81,7 +96,7 @@ export class AppLoginFlow {
       if (input.mode === 'open') throw new ForbiddenException('AgentWiki account is not linked');
     }
     if (saved?.flow.stage !== 'verify') {
-      return { redirectUrl: '/api/auth/unihub/start?returnTo=' + encodeURIComponent(agentWikiReturnTo(input.workspaceReturnTo ?? '/dashboard')) };
+      return { redirectUrl: '/api/auth/unihub/start?returnTo=' + encodeURIComponent(agentWikiReturnTo(input.linkReturnTo ?? input.workspaceReturnTo ?? '/dashboard')) };
     }
     const actor = await this.actor(request);
     if (!actor || actor.sid) throw new UnauthorizedException('AgentWiki password required');
@@ -89,7 +104,7 @@ export class AppLoginFlow {
     if (!user.password || !(input.password ? await this.auth.validatePassword(input.password, user.password)
       : actor.iat && Date.now() / 1000 - actor.iat < 60)) throw new UnauthorizedException('Confirm your AgentWiki password');
     await this.consume(saved);
-    const redirectUrl = await this.save(response, { stage: 'link', localId: user.id, version: user.authVersion,
+    const redirectUrl = await this.save(response, { stage: 'link', state: saved.flow.state, localId: user.id, version: user.authVersion,
       fingerprint: actor.fingerprint, centralId: saved.flow.centralId, returnTo: saved.flow.returnTo });
     return { redirectUrl };
   }
@@ -124,6 +139,10 @@ export class AppLoginFlow {
     if (flow.stage === 'link') await this.bind(user.id, flow.centralId);
     if ((await this.binding(flow.centralId))?.localId !== user.id) throw new ForbiddenException('UniHub binding unavailable');
     const session = await this.sessions.openAppSession(user.id);
+    if (flow.state) {
+      const done: Flow = { stage: 'done', state: flow.state, returnTo: flow.returnTo };
+      await this.redis.setStrict(saved.key, JSON.stringify(done), confirmationTtl);
+    }
     return { access_token: this.auth.signToken(user, session), returnTo: flow.returnTo,
       user: { id: user.id, email: user.email, name: user.name, type: user.type, platformRole: user.platformRole, authSource: 'unihub' } };
   }
@@ -157,6 +176,26 @@ export class AppLoginFlow {
     return user;
   }
 
+  private async registerNewUser(centralId: string, verifiedEmail: string) {
+    const email = verifiedEmail.toLowerCase();
+    try {
+      return await this.db.$transaction(async tx => {
+        const existing = await tx.user.findFirst({ where: { email: { equals: email, mode: 'insensitive' } }, select: { id: true } });
+        // An existing address (including a locked or deleted account) requires
+        // the original AgentWiki proof. Never derive its binding from email.
+        if (existing) return (await tx.uniHubAppBinding.findUnique({
+          where: { namespace_centralId: { namespace: this.client.namespace, centralId } }, select: { localId: true },
+        }))?.localId ?? null;
+        const user = await tx.user.create({ data: { email, name: email.split('@')[0], type: 'human',
+          uniHubAppBindings: { create: { namespace: this.client.namespace, centralId } } }, select: { id: true } });
+        return user.id;
+      });
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'P2002') throw error;
+    }
+    return (await this.binding(centralId))?.localId ?? null;
+  }
+
   private binding(centralId: string) {
     return this.db.uniHubAppBinding.findUnique({ where: { namespace_centralId: { namespace: this.client.namespace, centralId } } });
   }
@@ -177,10 +216,16 @@ export class AppLoginFlow {
   private async save(response: Response, flow: Flow) {
     const id = secret();
     const key = this.key(id);
+    const ttl = flow.stage === 'start' ? registrationTtl : confirmationTtl;
     await this.redis.setStrict(key, JSON.stringify(flow), ttl);
     response.set({ 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer' });
     response.cookie(cookie, id, { ...this.cookieOptions(), maxAge: ttl * 1000 });
-    const confirmationId = key.slice(-64);
+    return this.destination(flow, key.slice(-64));
+  }
+
+  private destination(flow: Flow, confirmationId: string) {
+    if (flow.stage === 'done') return flow.returnTo;
+    if (flow.stage === 'verify') return '/unihub?entry=hub&returnTo=' + encodeURIComponent(flow.returnTo);
     if (flow.stage === 'sso') {
       const target = new URL(flow.returnTo, 'https://agentwiki.invalid');
       return target.pathname + target.search + '#aw-sso=' + confirmationId + target.hash;
