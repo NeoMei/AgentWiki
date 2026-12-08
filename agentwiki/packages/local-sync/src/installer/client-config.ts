@@ -8,10 +8,10 @@
  */
 import { chmod, copyFile, lstat, mkdir, open, readFile, readdir, rename, unlink, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
+import { defaultAgentWikiHome, resolveOpenCodeConfigPath } from '../home.js';
 import {
   detectOpenCodeMajorVersion,
   OPENCODE_MCP_EXECUTION_TIMEOUT_MS,
@@ -32,7 +32,11 @@ export interface ClientConfigPaths {
 }
 
 /** Locate the config file for a given client under an isolated home. */
-export function clientConfigPath(client: AgentClient, home: string = homedir()): string {
+export function clientConfigPath(
+  client: AgentClient,
+  home: string = defaultAgentWikiHome(),
+  env?: NodeJS.ProcessEnv,
+): string {
   switch (client) {
     case 'codex':
       return join(home, '.codex', 'config.toml');
@@ -42,7 +46,7 @@ export function clientConfigPath(client: AgentClient, home: string = homedir()):
       // visible to `claude mcp get` and to running sessions.
       return join(home, '.claude.json');
     case 'opencode':
-      return join(home, '.config', 'opencode', 'opencode.json');
+      return resolveOpenCodeConfigPath(home, env);
     case 'workbuddy':
       return join(home, '.workbuddy', 'mcp.json');
     case 'generic':
@@ -59,7 +63,7 @@ export interface ClientSetupInstructions {
 }
 
 /** File installation never proves that a running host has loaded or authorized MCP. */
-export function clientSetupInstructions(client: AgentClient, home: string = homedir()): ClientSetupInstructions {
+export function clientSetupInstructions(client: AgentClient, home: string = defaultAgentWikiHome()): ClientSetupInstructions {
   const configPath = clientConfigPath(client, home);
   const name = { codex: 'Codex', claude: 'Claude Code', opencode: 'OpenCode', workbuddy: 'WorkBuddy', generic: '当前 Agent 客户端' }[client];
   return {
@@ -80,13 +84,13 @@ export function clientSetupInstructions(client: AgentClient, home: string = home
   };
 }
 
-export function backupPathFor(client: AgentClient, home: string = homedir()): string {
+export function backupPathFor(client: AgentClient, home: string = defaultAgentWikiHome()): string {
   const stamp = new Date().toISOString().replace(/[:.]/g, '');
   return join(home, '.agentwiki-archive', `${client}-${stamp}`);
 }
 
 /** Read raw config text, or return null if absent. */
-export async function readRawConfig(client: AgentClient, home: string = homedir()): Promise<string | null> {
+export async function readRawConfig(client: AgentClient, home: string = defaultAgentWikiHome()): Promise<string | null> {
   const path = clientConfigPath(client, home);
   try {
     return await readFile(path, 'utf8');
@@ -96,7 +100,7 @@ export async function readRawConfig(client: AgentClient, home: string = homedir(
 }
 
 /** Snapshot the current config (or record its absence) for rollback. */
-export async function backupConfig(client: AgentClient, home: string = homedir()): Promise<string> {
+export async function backupConfig(client: AgentClient, home: string = defaultAgentWikiHome()): Promise<string> {
   const dest = backupPathFor(client, home);
   const dir = dirname(dest);
   await mkdir(dir, { recursive: true, mode: 0o700 });
@@ -121,7 +125,7 @@ export async function installGatewayEntry(
   client: AgentClient,
   connectionId: string,
   expectedHash: string,
-  home: string = homedir(),
+  home: string = defaultAgentWikiHome(),
   serverBaseUrl?: string,
   openCodeMajor?: 1 | 2,
   runtime?: InstalledGatewayRuntime,
@@ -145,6 +149,7 @@ export async function installGatewayEntry(
     current,
     connectionId,
     installed,
+    home,
     serverBaseUrl,
     openCodeMajor ?? (client === 'opencode' ? installedOpenCodeMajor() : undefined),
   );
@@ -188,7 +193,7 @@ async function inspectConfirmedConfig(client: AgentClient, connectionId: string,
  */
 export async function removeGatewayEntry(
   client: AgentClient,
-  home: string = homedir(),
+  home: string = defaultAgentWikiHome(),
 ): Promise<{ removed: boolean }> {
   const configPath = clientConfigPath(client, home);
   const current = await readRawConfig(client, home);
@@ -307,6 +312,7 @@ async function buildConfigWithGateway(
   current: string | null,
   connectionId: string,
   runtime: InstalledGatewayRuntime,
+  home: string,
   serverBaseUrl?: string,
   openCodeMajor?: 1 | 2,
 ): Promise<string> {
@@ -320,7 +326,7 @@ async function buildConfigWithGateway(
       return buildJson(client, current, command, serverBaseUrl);
     case 'opencode':
       if (openCodeMajor === undefined) throw new Error('OpenCode major version is required');
-      return buildOpenCodeJson(current, command, serverBaseUrl, openCodeMajor);
+      return buildOpenCodeJson(current, command, serverBaseUrl, openCodeMajor, home);
   }
 }
 
@@ -370,6 +376,7 @@ function buildOpenCodeJson(
   command: string[],
   serverBaseUrl: string | undefined,
   major: 1 | 2,
+  home: string,
 ): string {
   let config: Record<string, unknown> = {};
   if (current) {
@@ -400,6 +407,9 @@ function buildOpenCodeJson(
   entries[GATEWAY_MCP_NAME] = {
     type: 'local',
     command,
+    // Pin AGENTWIKI_HOME so sandboxed OpenCode hosts (e.g. SuperWagie's
+    // opencode-private HOME/USERPROFILE) still resolve this `.agentwiki` store.
+    environment: { AGENTWIKI_HOME: home },
     ...(major === 1
       ? { enabled: true, timeout: OPENCODE_MCP_EXECUTION_TIMEOUT_MS }
       : { disabled: false, timeout: { execution: OPENCODE_MCP_EXECUTION_TIMEOUT_MS } }),
@@ -486,7 +496,7 @@ async function writeAtomically(path: string, contents: string, mode: 0o600, expe
 /** Scan a config for old AgentWiki entries and conflicts. */
 export async function analyzeConfig(
   client: AgentClient,
-  home: string = homedir(),
+  home: string = defaultAgentWikiHome(),
   serverBaseUrl?: string,
 ): Promise<{ hash: string; oldEntries: string[]; hasConflict: boolean }> {
   const raw = await readRawConfig(client, home);
@@ -608,7 +618,7 @@ export async function readGatewayLaunch(
   client: AgentClient,
   home: string,
   connectionId: string,
-): Promise<{ command: string; args: string[] }> {
+): Promise<{ command: string; args: string[]; environment?: Record<string, string> }> {
   const current = await readRawConfig(client, home);
   if (current === null) throw new Error('CONFIG_NOT_WRITABLE: client configuration is missing');
   const entry = extractGatewayLaunch(client, current);
@@ -629,7 +639,16 @@ export async function readInstalledGatewayCli(home: string): Promise<string | nu
 
 export { gatewayRuntimeCliPath };
 
-function extractGatewayLaunch(client: AgentClient, current: string): { command: string; args: string[] } {
+function extractEnvironment(value: unknown): Record<string, string> | undefined {
+  if (!isJsonObject(value)) return undefined;
+  const result: Record<string, string> = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (typeof item === 'string') result[key] = item;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
+function extractGatewayLaunch(client: AgentClient, current: string): { command: string; args: string[]; environment?: Record<string, string> } {
   if (client === 'codex') {
     const block = extractEntryNames('codex', current).find(([name]) => name === GATEWAY_MCP_NAME)?.[1];
     const command = block?.match(/^command\s*=\s*"((?:[^"\\]|\\.)*)"\s*$/m)?.[1];
@@ -648,14 +667,18 @@ function extractGatewayLaunch(client: AgentClient, current: string): { command: 
       if (isJsonObject(entry)) {
         const command = entry.command;
         const [cmd, ...args] = Array.isArray(command) ? command : [];
-        if (typeof cmd === 'string' && args.every((part) => typeof part === 'string')) return { command: cmd, args };
+        if (typeof cmd === 'string' && args.every((part) => typeof part === 'string')) {
+          const environment = extractEnvironment(entry.environment);
+          return environment ? { command: cmd, args, environment } : { command: cmd, args };
+        }
       }
     } else {
       const servers = isJsonObject(config.mcpServers) ? config.mcpServers : {};
       entry = servers[GATEWAY_MCP_NAME];
       if (isJsonObject(entry) && typeof entry.command === 'string' && Array.isArray(entry.args)
         && entry.args.every((part) => typeof part === 'string')) {
-        return { command: entry.command, args: entry.args };
+        const environment = extractEnvironment(entry.env);
+        return environment ? { command: entry.command, args: entry.args, environment } : { command: entry.command, args: entry.args };
       }
     }
   } catch {

@@ -155,7 +155,7 @@ export interface ExchangedGatewayInstallInput {
   expectedSpaceId: string;
   expectedRole: AgentAccessRole;
   expectedScopes: string[];
-  expectedPluginVersion: '0.13.7';
+  expectedPluginVersion: '0.13.8';
   exchange: ExchangeResult;
   /** Retain only after the client entry switched successfully; pre-switch failures restore old active state. */
   retainOnFailure?: boolean;
@@ -388,7 +388,13 @@ export function productionDependencies(request?: typeof fetch): BootstrapInstall
       return verifyGateway({
         command: launch ? [launch.command, ...launch.args] : gatewayVerificationCommand(connectionId),
         cwd: home,
-        env: { ...process.env, HOME: home } as Record<string, string>,
+        env: {
+          ...process.env,
+          ...(launch?.environment ?? {}),
+          HOME: home,
+          USERPROFILE: home,
+          AGENTWIKI_HOME: home,
+        } as Record<string, string>,
       });
     },
     verifyAccess: async (connection, apiKey, expected) => {
@@ -414,7 +420,7 @@ export function productionDependencies(request?: typeof fetch): BootstrapInstall
   };
 }
 
-function assertExchange(exchange: ExchangeResult, bootstrap: BootstrapResult, version: '0.13.7'): void {
+function assertExchange(exchange: ExchangeResult, bootstrap: BootstrapResult, version: '0.13.8'): void {
   assertExchangePackage(exchange, {
     agentId: bootstrap.agent.id,
     spaceId: bootstrap.space.id,
@@ -450,13 +456,13 @@ function assertExchangePackage(
     spaceId: string;
     role: AgentAccessRole;
     scopes: string[];
-    pluginVersion: '0.13.7';
+    pluginVersion: '0.13.8';
   },
 ): void {
   const canonicalScopes = scopesForAgentAccessRole(expected.role);
   if (
-    expected.pluginVersion !== '0.13.7'
-    || exchange.pluginVersion !== '0.13.7'
+    expected.pluginVersion !== '0.13.8'
+    || exchange.pluginVersion !== '0.13.8'
     || exchange.pluginVersion !== expected.pluginVersion
     || exchange.agentId !== expected.agentId
     || exchange.spaceId !== expected.spaceId

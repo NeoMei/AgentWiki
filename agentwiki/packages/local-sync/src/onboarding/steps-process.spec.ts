@@ -171,7 +171,7 @@ beforeAll(async () => {
         spaceId: 's1',
         role: 'editor',
         serverUrl: base,
-        pluginVersion: '0.13.7',
+        pluginVersion: '0.13.8',
         scopes,
       });
     }

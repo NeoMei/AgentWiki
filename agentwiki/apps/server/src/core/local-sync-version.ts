@@ -1,4 +1,4 @@
-export const CURRENT_LOCAL_SYNC_VERSION = '0.13.7' as const;
+export const CURRENT_LOCAL_SYNC_VERSION = '0.13.8' as const;
 
 export const SUPPORTED_LOCAL_SYNC_VERSIONS = [
   '0.9.0',
@@ -15,6 +15,7 @@ export const SUPPORTED_LOCAL_SYNC_VERSIONS = [
   '0.13.4',
   '0.13.5',
   '0.13.6',
+  '0.13.7',
   CURRENT_LOCAL_SYNC_VERSION,
 ] as const;
 

@@ -1,13 +1,13 @@
 #!/usr/bin/env node
 
 import { parseArgs } from 'node:util';
-import { homedir } from 'node:os';
 import { spawnSync, type SpawnSyncOptions } from 'node:child_process';
 import { lstat, readFile, rm, stat } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { join } from 'node:path';
+import { defaultAgentWikiHome } from './home.js';
 
 import {
   type AgentClient,
@@ -275,7 +275,7 @@ async function inspectMcpRegistration(connection: LocalSyncConnection, home: str
   };
   try {
     if (connection.client === 'codex' || connection.client === 'claude') {
-      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home };
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, AGENTWIKI_HOME: home };
       delete env.CODEX_HOME;
       delete env.CLAUDE_CONFIG_DIR;
       const result = run(connection.client, ['mcp', 'get', connection.mcpName], {
@@ -409,7 +409,7 @@ export async function runDoctor(
 
 export async function runCli(
   argv = process.argv.slice(2),
-  home = homedir(),
+  home = defaultAgentWikiHome(),
   runtime: Partial<CliRuntime> = {},
 ): Promise<unknown> {
   const [command, ...args] = argv;
