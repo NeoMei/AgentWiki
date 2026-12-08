@@ -1,3 +1,4 @@
+import { join } from 'node:path';
 import { workspacePaths, type SpaceWorkspacePaths } from './layout.js';
 import { ensureWorkspace, initManifest, readManifest, writeManifest } from './state.js';
 import { stableId } from '../utils/id.js';
@@ -13,9 +14,9 @@ export interface SpaceWorkspace {
 
 export function resolveAgentWikiHome(raw?: string): string {
   if (raw && raw !== DEFAULT_AGENTWIKI_HOME) return raw;
-  const home = process.env.AGENTWIKI_HOME ?? process.env.HOME ?? process.env.USERPROFILE;
+  const home = process.env.AGENTWIKI_HOME?.trim() || process.env.HOME?.trim() || process.env.USERPROFILE?.trim();
   if (!home) throw new Error('Cannot resolve ~/.agentwiki: no HOME or AGENTWIKI_HOME set');
-  return `${home}/.agentwiki`;
+  return join(home, '.agentwiki');
 }
 
 export function spaceWorkspacePaths(home: string, spaceId: string): SpaceWorkspacePaths {

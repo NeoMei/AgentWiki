@@ -530,4 +530,25 @@ it('doctor checks required tool availability without invoking remote model provi
     expect(detail).toContain('version unavailable');
     expect(detail).not.toContain('/private/diagnostic-token');
   });
+
+  it('uses AGENTWIKI_HOME by default when HOME and USERPROFILE are redirected to a sandbox', async () => {
+    const realHome = await temporaryDirectory('agentwiki-real-home-');
+    const sandboxHome = await temporaryDirectory('agentwiki-sandbox-home-');
+    const connection = {
+      id: randomUUID(), serverUrl: 'https://wiki.test/api', agentId: 'agent-1', credentialId: 'credential-1',
+      pluginVersion: '0.13.7', client: 'opencode' as const, mcpName: 'agentwiki',
+    };
+    await saveConfig(realHome, { version: 1, defaultConnectionId: connection.id, connections: { [connection.id]: connection } });
+    const gateway = vi.fn().mockResolvedValue(undefined);
+
+    vi.stubEnv('HOME', sandboxHome);
+    vi.stubEnv('USERPROFILE', sandboxHome);
+    vi.stubEnv('AGENTWIKI_HOME', realHome);
+    try {
+      await runCli(['gateway', '--connection', connection.id], undefined, { gateway });
+      expect(gateway).toHaveBeenCalledWith({ home: realHome, connectionId: connection.id });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

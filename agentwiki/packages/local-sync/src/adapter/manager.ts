@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { homedir } from 'node:os';
 import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { defaultAgentWikiHome } from '../home.js';
 import type { ManagedRuntimeDescriptor, SourceAdapter } from '../protocol/adapter.js';
 import { MarkitdownAdapter } from './markitdown.js';
 
@@ -36,7 +36,9 @@ export class AdapterRuntimeError extends Error {
   }
 }
 
-const DEFAULT_RUNTIME_HOME = join(homedir(), '.agentwiki', 'runtime');
+function defaultRuntimeHome(): string {
+  return join(defaultAgentWikiHome(), '.agentwiki', 'runtime');
+}
 
 const MANAGED_ADAPTERS: ManagedAdapter[] = [
   {
@@ -76,7 +78,7 @@ export class AdapterManager {
   private readonly statusCache = new Map<string, RuntimeStatus>();
 
   constructor(options: AdapterManagerOptions = {}) {
-    this.runtimeHome = options.runtimeHome ?? DEFAULT_RUNTIME_HOME;
+    this.runtimeHome = options.runtimeHome ?? defaultRuntimeHome();
     this.exec = options.exec ?? (execFileAsync as unknown as ExecFn);
     this.managedAdapters = new Map(
       (options.managedAdapters ?? MANAGED_ADAPTERS).map((a) => [a.adapterId, a]),

@@ -206,11 +206,55 @@ describe('installGatewayEntry', () => {
     expect(config.mcp.servers.agentwiki).toEqual({
       type: 'local',
       command: [runtime.nodePath, runtime.cliPath, 'gateway', '--connection', 'conn-v2'],
+      environment: { AGENTWIKI_HOME: home },
       disabled: false,
       timeout: { execution: 1_800_000 },
     });
     expect(config.mcp).toMatchObject({ telemetry: { enabled: false } });
     expect(config.mcp.servers.unrelated).toBeDefined();
+  });
+
+  it('writes OpenCode gateway config to OPENCODE_CONFIG_DIR without touching system ~/.config/opencode', async () => {
+    const home = await freshHome();
+    const systemConfig = join(home, '.config', 'opencode', 'opencode.json');
+    const privateConfigDir = join(home, '.config', 'openchamber', 'opencode-private', 'config');
+    const privateConfig = join(privateConfigDir, 'opencode.json');
+    const systemOriginal = JSON.stringify({ mcp: { servers: { existing: { type: 'local', command: ['sys'] } } } });
+    await mkdir(dirname(systemConfig), { recursive: true });
+    await writeFile(systemConfig, systemOriginal);
+    await mkdir(privateConfigDir, { recursive: true });
+    await writeFile(privateConfig, JSON.stringify({ providers: { superwagie: { name: 'SuperWagie' } } }));
+
+    vi.stubEnv('AGENTWIKI_HOME', home);
+    vi.stubEnv('OPENCODE_CONFIG_DIR', privateConfigDir);
+    try {
+      expect(clientConfigPath('opencode', home)).toBe(privateConfig);
+      const { hash } = await analyzeConfig('opencode', home);
+      const { runtime } = await installStagedGateway('opencode', 'conn-sw', hash, home, undefined, 2);
+
+      expect(await readFile(systemConfig, 'utf8')).toBe(systemOriginal);
+      const saved = JSON.parse(await readFile(privateConfig, 'utf8')) as {
+        providers: Record<string, unknown>;
+        mcp: { servers: Record<string, unknown> };
+      };
+      expect(saved.providers.superwagie).toBeDefined();
+      expect(saved.mcp.servers.agentwiki).toEqual({
+        type: 'local',
+        command: [runtime.nodePath, runtime.cliPath, 'gateway', '--connection', 'conn-sw'],
+        environment: { AGENTWIKI_HOME: home },
+        disabled: false,
+        timeout: { execution: 1_800_000 },
+      });
+
+      const launch = await readGatewayLaunch('opencode', home, 'conn-sw');
+      expect(launch).toEqual({
+        command: runtime.nodePath,
+        args: [runtime.cliPath, 'gateway', '--connection', 'conn-sw'],
+        environment: { AGENTWIKI_HOME: home },
+      });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it('backs up the config at 0600', async () => {
@@ -548,6 +592,7 @@ describe('local runtime launch and retry', () => {
       await expect(readGatewayLaunch(client, home, 'conn-1')).resolves.toEqual({
         command: runtime.nodePath,
         args: [runtime.cliPath, 'gateway', '--connection', 'conn-1'],
+        ...(client === 'opencode' ? { environment: { AGENTWIKI_HOME: home } } : {}),
       });
     },
   );

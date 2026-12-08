@@ -388,7 +388,13 @@ export function productionDependencies(request?: typeof fetch): BootstrapInstall
       return verifyGateway({
         command: launch ? [launch.command, ...launch.args] : gatewayVerificationCommand(connectionId),
         cwd: home,
-        env: { ...process.env, HOME: home } as Record<string, string>,
+        env: {
+          ...process.env,
+          ...(launch?.environment ?? {}),
+          HOME: home,
+          USERPROFILE: home,
+          AGENTWIKI_HOME: home,
+        } as Record<string, string>,
       });
     },
     verifyAccess: async (connection, apiKey, expected) => {

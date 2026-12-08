@@ -9,9 +9,9 @@
  * persisted in either file.
  */
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { isAbsolute, join, normalize } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { defaultAgentWikiHome } from '../home.js';
 import { z } from 'zod';
 import { AgentAccessRoleSchema } from '@neomei/agentwiki-sync-protocol';
 import { hashServerPlan, type ServerPlan } from './plan-hash.js';
@@ -233,15 +233,15 @@ const checkpointSchema = z.object({
   }
 });
 
-export function onboardingDir(home: string = homedir()): string {
+export function onboardingDir(home: string = defaultAgentWikiHome()): string {
   return join(home, '.agentwiki', 'onboarding');
 }
 
-export function sessionFilePath(sessionId: string, home: string = homedir()): string {
+export function sessionFilePath(sessionId: string, home: string = defaultAgentWikiHome()): string {
   return join(onboardingDir(home), `${sessionId}.json`);
 }
 
-export function secretFilePath(sessionId: string, home: string = homedir()): string {
+export function secretFilePath(sessionId: string, home: string = defaultAgentWikiHome()): string {
   return join(onboardingDir(home), `${sessionId}.secret.json`);
 }
 
@@ -271,7 +271,7 @@ export function assertSessionPackageVersion(actual: unknown, expected: string): 
 
 export function createSessionStore(
   sessionId: string,
-  home: string = homedir(),
+  home: string = defaultAgentWikiHome(),
 ): SessionStore {
   const path = sessionFilePath(sessionId, home);
   const secretPath = secretFilePath(sessionId, home);

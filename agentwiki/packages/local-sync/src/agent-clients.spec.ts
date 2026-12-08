@@ -203,4 +203,24 @@ describe('agent client adapters', () => {
     await expect(Promise.all(paths.map((path) => readFile(path, 'utf8'))))
       .resolves.toEqual([source, source]);
   });
+
+  it('also installs the skill into OPENCODE_CONFIG_DIR/skills when OpenCode uses a private config dir', async () => {
+    const home = await createHome();
+    const privateConfigDir = join(home, '.config', 'openchamber', 'opencode-private', 'config');
+    const source = await readFile(packagedSkillSource, 'utf8');
+
+    vi.stubEnv('AGENTWIKI_HOME', home);
+    vi.stubEnv('OPENCODE_CONFIG_DIR', privateConfigDir);
+    try {
+      const paths = await installSkill(home, packagedSkillSource, 'opencode');
+      expect(paths).toEqual([
+        join(home, '.agents', 'skills', 'agentwiki-local-sync', 'SKILL.md'),
+        join(privateConfigDir, 'skills', 'agentwiki-local-sync', 'SKILL.md'),
+      ]);
+      await expect(Promise.all(paths.map((path) => readFile(path, 'utf8'))))
+        .resolves.toEqual([source, source]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
