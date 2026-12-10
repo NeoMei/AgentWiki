@@ -72,6 +72,7 @@ export const BillingModal: React.FC<{
   const pollTimerRef = useRef<number | null>(null);
   const initialTokenRef = useRef<string | null>(token);
   const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
+  const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
 
   const getOrCreateCheckoutKey = (versionId: string, tierId: string): string => {
     const existing = checkoutIntentRef.current;
@@ -121,13 +122,10 @@ export const BillingModal: React.FC<{
   useEffect(() => {
     const isInitialMountWithStore = Boolean(initialStore && token === initialTokenRef.current);
     void loadStore(isInitialMountWithStore);
-    return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-    };
   }, [token]);
 
   useEffect(() => {
-    if (tab !== 'activity' || store?.authRequired || authRequiredError) return;
+    if (tab !== 'activity' || needsUniHubAuth) return;
     setLoadingActivity(true);
     api
       .get<{ entries?: ActivityEntry[] }>('/billing/activity')
@@ -138,15 +136,15 @@ export const BillingModal: React.FC<{
         }
       })
       .finally(() => setLoadingActivity(false));
-  }, [tab, token, store?.authRequired, authRequiredError]);
+  }, [tab, token, needsUniHubAuth]);
 
-  // Poll QR payment status every 3s while pending
+  // Poll QR payment status every 3s while pending, and automatically resume after in-place re-authentication
   useEffect(() => {
     if (pollTimerRef.current) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-    if (!activeTopup?.id || activeTopup.status !== 'pending') return;
+    if (!activeTopup?.id || activeTopup.status !== 'pending' || needsUniHubAuth) return;
 
     pollTimerRef.current = window.setInterval(async () => {
       try {
@@ -165,15 +163,20 @@ export const BillingModal: React.FC<{
           );
           await loadStore(true);
         }
-      } catch {
-        // Ignore transient poll errors.
+      } catch (err: any) {
+        if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+          setAuthRequiredError(true);
+        }
       }
     }, 3_000);
 
     return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
-  }, [activeTopup?.id, activeTopup?.status]);
+  }, [activeTopup?.id, activeTopup?.status, token, needsUniHubAuth]);
 
   const hasActiveMember = Boolean(store?.activeSubscriptions?.length);
   const currency = store?.currency || 'CNY';
@@ -284,7 +287,6 @@ export const BillingModal: React.FC<{
   };
 
   const qrUrl = activeTopup?.codeUrl || activeTopup?.qrCodeUrl || activeTopup?.payUrl || '';
-  const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
   const prefilledEmail =
     typeof user?.email === 'string' && !user.email.endsWith('@users.unihub.internal')
       ? user.email
@@ -353,10 +355,27 @@ export const BillingModal: React.FC<{
                   : 'Your browser holds a pre-upgrade session. Verify once below to activate unified billing in place without affecting your spaces or documents.'}
               </p>
             </div>
+            {error ? (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            ) : null}
             <SeamlessUniHubAuthPanel
               initialMode="login"
               initialEmail={prefilledEmail}
               onAuthenticated={(newToken, newUser) => {
+                if (user?.id && newUser?.id && newUser.id !== user.id) {
+                  void api
+                    .post('/auth/unihub/logout', {}, { headers: { Authorization: `Bearer ${newToken}` } })
+                    .catch(() => undefined);
+                  setError(
+                    zh
+                      ? '所验证的统一账号与当前登录的天枢账号不一致。请使用当前天枢邮箱完成原位激活，或先保存编辑并退出当前账号后再切换账号。'
+                      : 'The verified account does not match your signed-in AgentWiki account. Use your current AgentWiki email to activate in place, or sign out first to switch accounts.',
+                  );
+                  return;
+                }
                 setAuthRequiredError(false);
                 setError('');
                 login(newToken, newUser);

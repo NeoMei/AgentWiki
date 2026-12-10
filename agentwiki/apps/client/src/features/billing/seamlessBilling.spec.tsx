@@ -313,7 +313,19 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     });
 
     vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/auth/unihub/logout') {
+        return { data: null } as any;
+      }
       if (url === '/auth/unihub/seamless/login') {
+        if (body.password === 'OtherUserPass123') {
+          return {
+            data: {
+              status: 'issued',
+              access_token: 'other-user-jwt',
+              user: { id: 'u_different', email: 'other@agentwiki.org', name: 'Other', authSource: 'unihub' },
+            },
+          } as any;
+        }
         expect(body.identifier).toBe('existing@agentwiki.org');
         authenticated = true;
         return {
@@ -356,10 +368,15 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     const emailInput = await screen.findByLabelText(/^(邮箱地址|Email)$/);
     expect((emailInput as HTMLInputElement).value).toBe('existing@agentwiki.org');
 
+    // Rejects mismatched user identity without switching the active workspace account
+    fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'OtherUserPass123' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(登录工作台|Sign In)$/ }));
+    expect(await screen.findByText(/does not match|不一致/i)).toBeInTheDocument();
+
+    // Matching user identity upgrades in-place to live plans & credits without closing modal
     fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'SecretPass123' } });
     fireEvent.click(screen.getByRole('button', { name: /^(登录工作台|Sign In)$/ }));
 
-    // Transitions seamlessly in-place to live plans & credits without closing modal
     expect(await screen.findByText('知识加速包 · 5,000 积分')).toBeInTheDocument();
     expect(screen.getByText('8,000')).toBeInTheDocument();
     writeAuthSession(null, null);
