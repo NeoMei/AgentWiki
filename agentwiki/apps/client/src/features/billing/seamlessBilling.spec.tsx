@@ -312,10 +312,8 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
       throw new Error('Unexpected GET ' + url);
     });
 
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(null, { status: 204 }));
     vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
-      if (url === '/auth/unihub/logout') {
-        return { data: null } as any;
-      }
       if (url === '/auth/unihub/seamless/login') {
         if (body.password === 'OtherUserPass123') {
           return {
@@ -368,10 +366,17 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     const emailInput = await screen.findByLabelText(/^(邮箱地址|Email)$/);
     expect((emailInput as HTMLInputElement).value).toBe('existing@agentwiki.org');
 
-    // Rejects mismatched user identity without switching the active workspace account
+    // Rejects mismatched user identity without switching the active workspace account, and revokes the rejected token via fetch
     fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'OtherUserPass123' } });
     fireEvent.click(screen.getByRole('button', { name: /^(登录工作台|Sign In)$/ }));
     expect(await screen.findByText(/does not match|不一致/i)).toBeInTheDocument();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      '/api/auth/unihub/logout',
+      expect.objectContaining({
+        method: 'POST',
+        headers: { Authorization: 'Bearer other-user-jwt' },
+      }),
+    );
 
     // Matching user identity upgrades in-place to live plans & credits without closing modal
     fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'SecretPass123' } });

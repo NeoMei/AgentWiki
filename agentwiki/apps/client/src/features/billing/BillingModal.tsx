@@ -366,9 +366,10 @@ export const BillingModal: React.FC<{
               initialEmail={prefilledEmail}
               onAuthenticated={(newToken, newUser) => {
                 if (user?.id && newUser?.id && newUser.id !== user.id) {
-                  void api
-                    .post('/auth/unihub/logout', {}, { headers: { Authorization: `Bearer ${newToken}` } })
-                    .catch(() => undefined);
+                  void fetch('/api/auth/unihub/logout', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${newToken}` },
+                  }).catch(() => undefined);
                   setError(
                     zh
                       ? '所验证的统一账号与当前登录的天枢账号不一致。请使用当前天枢邮箱完成原位激活，或先保存编辑并退出当前账号后再切换账号。'
