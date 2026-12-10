@@ -16,8 +16,9 @@ interface AccountOption {
 
 export const SeamlessUniHubAuthPanel: React.FC<{
   initialMode?: 'login' | 'register';
+  initialEmail?: string;
   onAuthenticated: (token: string, user: any) => void;
-}> = ({ initialMode = 'login', onAuthenticated }) => {
+}> = ({ initialMode = 'login', initialEmail = '', onAuthenticated }) => {
   const { language } = useLanguage();
   const zh = language === 'zh-CN';
 
@@ -27,7 +28,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
   const [forgotType, setForgotType] = useState<RegisterType>('phone');
 
   const [name, setName] = useState('');
-  const [identifier, setIdentifier] = useState('');
+  const [identifier, setIdentifier] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [code, setCode] = useState('');

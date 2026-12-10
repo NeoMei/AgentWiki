@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import api from '../../api/client';
 import { ModalDialog } from '../../components/ModalDialog';
+import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
+import { SeamlessUniHubAuthPanel } from '../auth/SeamlessUniHubAuthPanel';
 import type { BillingModalTab, BillingStoreSummary } from './BillingContext';
 import { QrCodeSvg } from './qrCodeSvg';
 
@@ -44,12 +46,14 @@ export const BillingModal: React.FC<{
   onClose: () => void;
   onStoreUpdated: (store: BillingStoreSummary) => void;
 }> = ({ initialTab = 'plans', hint = '', initialStore, onClose, onStoreUpdated }) => {
+  const { token, user, login } = useAuth();
   const { language } = useLanguage();
   const zh = language === 'zh-CN';
 
   const [tab, setTab] = useState<BillingModalTab>(initialTab);
   const [store, setStore] = useState<BillingStoreSummary | null>(initialStore);
   const [loading, setLoading] = useState(!initialStore);
+  const [authRequiredError, setAuthRequiredError] = useState(false);
   const [buyingTier, setBuyingTier] = useState('');
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
@@ -66,7 +70,9 @@ export const BillingModal: React.FC<{
   const [loadingActivity, setLoadingActivity] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
+  const initialTokenRef = useRef<string | null>(token);
   const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
+  const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
 
   const getOrCreateCheckoutKey = (versionId: string, tierId: string): string => {
     const existing = checkoutIntentRef.current;
@@ -88,6 +94,7 @@ export const BillingModal: React.FC<{
     try {
       const res = await api.get<BillingStoreSummary>('/billing/store');
       setStore(res.data);
+      setAuthRequiredError(Boolean(res.data?.authRequired));
       if (res.data.providers?.length && !res.data.providers.includes(provider)) {
         const nextProvider = res.data.providers[0];
         if (nextProvider === 'wechat' || nextProvider === 'alipay') setProvider(nextProvider);
@@ -95,6 +102,10 @@ export const BillingModal: React.FC<{
       onStoreUpdated(res.data);
       return res.data;
     } catch (err: any) {
+      if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+        setAuthRequiredError(true);
+        return null;
+      }
       if (!silent) {
         setError(err?.response?.data?.message || (zh ? '加载账户计费信息失败' : 'Failed to load billing information'));
       }
@@ -105,29 +116,35 @@ export const BillingModal: React.FC<{
   };
 
   useEffect(() => {
-    void loadStore(Boolean(initialStore));
-    return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
-    };
-  }, []);
+    setTab(initialTab);
+  }, [initialTab]);
 
   useEffect(() => {
-    if (tab !== 'activity') return;
+    const isInitialMountWithStore = Boolean(initialStore && token === initialTokenRef.current);
+    void loadStore(isInitialMountWithStore);
+  }, [token]);
+
+  useEffect(() => {
+    if (tab !== 'activity' || needsUniHubAuth) return;
     setLoadingActivity(true);
     api
       .get<{ entries?: ActivityEntry[] }>('/billing/activity')
       .then((res) => setActivity(Array.isArray(res.data?.entries) ? res.data.entries : []))
-      .catch(() => {})
+      .catch((err: any) => {
+        if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+          setAuthRequiredError(true);
+        }
+      })
       .finally(() => setLoadingActivity(false));
-  }, [tab]);
+  }, [tab, token, needsUniHubAuth]);
 
-  // Poll QR payment status every 3s while pending
+  // Poll QR payment status every 3s while pending, and automatically resume after in-place re-authentication
   useEffect(() => {
     if (pollTimerRef.current) {
       window.clearInterval(pollTimerRef.current);
       pollTimerRef.current = null;
     }
-    if (!activeTopup?.id || activeTopup.status !== 'pending') return;
+    if (!activeTopup?.id || activeTopup.status !== 'pending' || needsUniHubAuth) return;
 
     pollTimerRef.current = window.setInterval(async () => {
       try {
@@ -146,15 +163,20 @@ export const BillingModal: React.FC<{
           );
           await loadStore(true);
         }
-      } catch {
-        // Ignore transient poll errors.
+      } catch (err: any) {
+        if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+          setAuthRequiredError(true);
+        }
       }
     }, 3_000);
 
     return () => {
-      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+      if (pollTimerRef.current) {
+        window.clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
     };
-  }, [activeTopup?.id, activeTopup?.status]);
+  }, [activeTopup?.id, activeTopup?.status, token, needsUniHubAuth]);
 
   const hasActiveMember = Boolean(store?.activeSubscriptions?.length);
   const currency = store?.currency || 'CNY';
@@ -220,6 +242,10 @@ export const BillingModal: React.FC<{
         checkoutIntentRef.current = null;
       }
       const code = err?.response?.data?.errorCode;
+      if (code === 'UNIHUB_AUTH_REQUIRED') {
+        setAuthRequiredError(true);
+        return;
+      }
       if (code === 'WALLET_INSUFFICIENT_FUNDS') {
         const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
         setPendingCard(card);
@@ -250,6 +276,10 @@ export const BillingModal: React.FC<{
       });
       setActiveTopup(res.data);
     } catch (err: any) {
+      if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+        setAuthRequiredError(true);
+        return;
+      }
       setError(err?.response?.data?.message || (zh ? '创建充值二维码失败' : 'Failed to create top-up QR code'));
     } finally {
       setCreatingQr(false);
@@ -257,6 +287,10 @@ export const BillingModal: React.FC<{
   };
 
   const qrUrl = activeTopup?.codeUrl || activeTopup?.qrCodeUrl || activeTopup?.payUrl || '';
+  const prefilledEmail =
+    typeof user?.email === 'string' && !user.email.endsWith('@users.unihub.internal')
+      ? user.email
+      : '';
 
   return (
     <ModalDialog
@@ -308,6 +342,50 @@ export const BillingModal: React.FC<{
         </div>
       </div>
 
+      {needsUniHubAuth ? (
+        <div className="flex-1 overflow-y-auto px-6 py-6">
+          <div className="mx-auto max-w-md space-y-4">
+            <div className="rounded-xl border border-blue-200 bg-blue-50/80 px-4 py-3 text-sm text-blue-900">
+              <p className="font-semibold">
+                {zh ? '一步验证，立即开启站内套餐、积分与扫码充值' : 'Verify once to activate in-app plans, credits & QR top-up'}
+              </p>
+              <p className="mt-1 text-xs text-blue-700 leading-relaxed">
+                {zh
+                  ? '您当前浏览器保持的是升级前登录会话。在下方输入原天枢邮箱密码或验证码完成一次验证，即可原位激活统一计费服务，现有空间与文档不会受任何影响。'
+                  : 'Your browser holds a pre-upgrade session. Verify once below to activate unified billing in place without affecting your spaces or documents.'}
+              </p>
+            </div>
+            {error ? (
+              <div role="alert" className="flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-700">
+                <AlertCircle size={15} className="mt-0.5 shrink-0" />
+                <span>{error}</span>
+              </div>
+            ) : null}
+            <SeamlessUniHubAuthPanel
+              initialMode="login"
+              initialEmail={prefilledEmail}
+              onAuthenticated={(newToken, newUser) => {
+                if (user?.id && newUser?.id && newUser.id !== user.id) {
+                  void fetch('/api/auth/unihub/logout', {
+                    method: 'POST',
+                    headers: { Authorization: `Bearer ${newToken}` },
+                  }).catch(() => undefined);
+                  setError(
+                    zh
+                      ? '所验证的统一账号与当前登录的天枢账号不一致。请使用当前天枢邮箱完成原位激活，或先保存编辑并退出当前账号后再切换账号。'
+                      : 'The verified account does not match your signed-in AgentWiki account. Use your current AgentWiki email to activate in place, or sign out first to switch accounts.',
+                  );
+                  return;
+                }
+                setAuthRequiredError(false);
+                setError('');
+                login(newToken, newUser);
+              }}
+            />
+          </div>
+        </div>
+      ) : (
+        <>
       {/* Balance Bar */}
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-b border-gray-100 bg-gray-50/70 px-6 py-3.5">
         <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-2.5">
@@ -686,6 +764,8 @@ export const BillingModal: React.FC<{
           </div>
         ) : null}
       </div>
+        </>
+      )}
     </ModalDialog>
   );
 };

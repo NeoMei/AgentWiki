@@ -182,6 +182,13 @@ describe('UniHubManagedKeyService & UniHubBillingService & OpencodeModelRouter i
 
     const activity = await billing.getActivity('user_2', sid);
     expect(activity.entries[0]).toMatchObject({ model: 'deepseek-flash', settledCredits: 3.25 });
+
+    // Pre-upgrade native JWT user without seamless session receives 200 { authRequired: true } on store summary (never 401 logout) and 409 UNIHUB_AUTH_REQUIRED on mutations
+    const unactivated = await billing.getStoreSummary('legacy_native_user', undefined);
+    expect(unactivated.authRequired).toBe(true);
+    await expect(
+      billing.createTopup('legacy_native_user', undefined, { provider: 'wechat', amountYuan: 10 }),
+    ).rejects.toMatchObject({ status: 409, errorCode: 'UNIHUB_AUTH_REQUIRED' });
   });
 
   it('injects unihub openai-compatible provider into OpenCode v1/v2 config and classifies 402 insufficient_credits without poisoning model health', async () => {
