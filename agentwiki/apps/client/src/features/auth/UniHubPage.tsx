@@ -460,6 +460,11 @@ export default function UniHubPage({ workspaceCallback }: {
   if (callbackSession !== 'changed') {
     if (!status) return workspaceCallback ? <SignInProgress /> : <div role="status" className="py-8 text-center text-gray-500">{t('common.loading')}</div>;
     if (!status.enabled) return <Navigate to={returnTo ?? (token ? '/dashboard' : '/')} replace />;
+    if (status.seamless) {
+      if (token) return <Navigate to={returnTo ?? '/dashboard'} replace />;
+      const target = returnTo ? `/?intent=workspace&returnTo=${encodeURIComponent(returnTo)}#login` : '/?intent=workspace#login';
+      return <Navigate to={target} replace />;
+    }
   }
   const workspaceEntry = requestedWorkspaceEntry && status?.defaultLogin === true;
   const workspaceChoice = query.get('error') === 'workspace' && status?.defaultLogin === true;

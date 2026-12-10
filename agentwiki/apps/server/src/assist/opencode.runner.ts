@@ -17,6 +17,7 @@ import {
   OpencodeExecutionError,
   OpencodeRunner,
   StreamChunkCallback,
+  UniHubOpencodeProvider,
 } from './opencode.types';
 import {
   OpencodeLaunch,
@@ -315,7 +316,7 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
         XDG_STATE_HOME: join(sandbox, '.local', 'state'),
         OPENCODE_CONFIG_DIR: isolatedConfigDir,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
-          ...this.isolatedConfig(directorySnapshotPath, launch.cliMajor),
+          ...this.isolatedConfig(directorySnapshotPath, launch.cliMajor, contract?.unihubProvider),
           ...(readiness ? { plugins: [readiness.pluginPath] } : {}),
         }),
         OPENCODE_DISABLE_EXTERNAL_SKILLS: 'true',
@@ -566,7 +567,7 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
         }
         else {
           const failureCode = this.classifyOutputFailure(out, err);
-          const scope = failureCode === 'process_error' ? 'global' : 'model';
+          const scope = (failureCode === 'process_error' || failureCode === 'insufficient_credits') ? 'global' : 'model';
           settle(this.executionError(failureCode, scope, out));
         }
       };
@@ -607,8 +608,47 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
     return out;
   }
 
-  private isolatedConfig(directorySnapshotPath?: string, cliMajor: 1 | 2 = 1) {
+  private isolatedConfig(
+    directorySnapshotPath?: string,
+    cliMajor: 1 | 2 = 1,
+    unihubProvider?: UniHubOpencodeProvider,
+  ) {
     const apiKey = this.config.get<string>('ASSIST_ALIYUN_CODING_PLAN_API_KEY');
+    const hasUniHub = Boolean(
+      unihubProvider?.apiKey && unihubProvider.baseURL && Array.isArray(unihubProvider.models) && unihubProvider.models.length > 0,
+    );
+    const unihubV1 = hasUniHub ? {
+      npm: '@ai-sdk/openai-compatible',
+      name: 'UniHub Gateway',
+      options: {
+        baseURL: unihubProvider!.baseURL,
+        apiKey: unihubProvider!.apiKey,
+      },
+      models: Object.fromEntries(unihubProvider!.models.map((id) => [
+        id,
+        {
+          name: id,
+          limit: { context: 128_000, output: 16_384 },
+          modalities: { input: ['text'], output: ['text'] },
+        },
+      ])),
+    } : undefined;
+    const unihubV2 = hasUniHub ? {
+      package: 'aisdk:@ai-sdk/openai-compatible',
+      name: 'UniHub Gateway',
+      settings: {
+        baseURL: unihubProvider!.baseURL,
+        apiKey: unihubProvider!.apiKey,
+      },
+      models: Object.fromEntries(unihubProvider!.models.map((id) => [
+        id,
+        {
+          name: id,
+          limit: { context: 128_000, output: 16_384 },
+          capabilities: { tools: true, input: ['text'], output: ['text'] },
+        },
+      ])),
+    } : undefined;
     const v1Provider = {
       npm: '@ai-sdk/anthropic',
       name: 'Alibaba Cloud Coding Plan',
@@ -652,7 +692,12 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
           type: 'local', codemode: false,
           command: [process.execPath, join(__dirname, 'assist-directory-mcp.js'), directorySnapshotPath],
         } } } } : {}),
-        ...(apiKey ? { providers: { 'bailian-coding-plan': v2Provider } } : {}),
+        ...(apiKey || unihubV2 ? {
+          providers: {
+            ...(apiKey ? { 'bailian-coding-plan': v2Provider } : {}),
+            ...(unihubV2 ? { unihub: unihubV2 } : {}),
+          },
+        } : {}),
       };
     }
     return {
@@ -661,7 +706,12 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
         type: 'local', enabled: true,
         command: [process.execPath, join(__dirname, 'assist-directory-mcp.js'), directorySnapshotPath],
       } } } : {}),
-      ...(apiKey ? { provider: { 'bailian-coding-plan': v1Provider } } : {}),
+      ...(apiKey || unihubV1 ? {
+        provider: {
+          ...(apiKey ? { 'bailian-coding-plan': v1Provider } : {}),
+          ...(unihubV1 ? { unihub: unihubV1 } : {}),
+        },
+      } : {}),
     };
   }
 
@@ -672,12 +722,15 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
         if (event?.type !== 'error') continue;
         const data = event.error?.data;
         const status = data?.statusCode ?? data?.status ?? event.error?.status;
-        if (status === 401 || status === 403) return 'auth_failed';
-        if (status === 429) return 'rate_limited';
-        if (status === 404 || (typeof status === 'number' && status >= 500 && status < 600)) return 'model_unavailable';
         const message = typeof data?.message === 'string'
           ? data.message
           : typeof event.error?.message === 'string' ? event.error.message : '';
+        if (status === 402 || /insufficient_credits|app_seat_required|member_cycle_limit/iu.test(message)) {
+          return 'insufficient_credits';
+        }
+        if (status === 401 || status === 403) return 'auth_failed';
+        if (status === 429) return 'rate_limited';
+        if (status === 404 || (typeof status === 'number' && status >= 500 && status < 600)) return 'model_unavailable';
         const code = this.classifyFailure(message);
         if (code !== 'process_error') return code;
       } catch { /* Ignore non-JSON output; never classify generated text as an error. */ }
@@ -686,6 +739,7 @@ export class OpencodeCliRunner implements OpencodeRunner, AgentRuntimePort {
   }
 
   private classifyFailure(text: string): FailureCode {
+    if (/\b402\b|insufficient_credits|app_seat_required|member_cycle_limit/iu.test(text)) return 'insufficient_credits';
     if (/\b429\b|rate.?limit|too many requests/iu.test(text)) return 'rate_limited';
     if (/unauthori[sz]ed|forbidden|invalid api key|authentication/iu.test(text)) return 'auth_failed';
     if (/model .*not found|unknown model|model .*unavailable/iu.test(text)) return 'model_unavailable';

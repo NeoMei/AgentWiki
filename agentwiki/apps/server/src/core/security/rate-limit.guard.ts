@@ -65,7 +65,7 @@ export class RateLimitGuard implements CanActivate {
 
   private authBudget(pathname: string, method: string): { scope: string; limit: number } {
     const read = method === 'GET' || method === 'HEAD';
-    if (read && pathname === '/api/auth/unihub/status') {
+    if (read && (pathname === '/api/auth/unihub/status' || pathname === '/api/auth/unihub/seamless/methods')) {
       return { scope: 'unihub-status', limit: this.authRateLimit(UNIHUB_STATUS_RATE_LIMIT) };
     }
     if ((read && UNIHUB_BROWSER_READ_PATHS.has(pathname))

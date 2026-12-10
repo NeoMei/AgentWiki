@@ -1,9 +1,10 @@
 import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Bot, ChevronDown, ClipboardCheck, LogOut, Search, Shield, User } from 'lucide-react';
+import { Bot, ChevronDown, ClipboardCheck, LogOut, Search, Shield, Sparkles, User, Zap } from 'lucide-react';
 import { useAuth } from '@/context/AuthContext';
 import api from '../api/client';
 import { useLanguage } from '../context/LanguageContext';
+import { useBilling } from '../features/billing/BillingContext';
 import { LanguageSwitcher } from './LanguageSwitcher';
 import { BrandMark } from './BrandMark';
 import { GlobalNavigation } from './GlobalNavigation';
@@ -15,7 +16,9 @@ const REVIEW_COUNT_POLL_INTERVAL_MS = 30_000;
 
 export const Navbar: React.FC = () => {
   const { token, user, logout } = useAuth();
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const zh = language === 'zh-CN';
+  const { seamlessEnabled, store, openBillingModal } = useBilling();
   const navigate = useNavigate();
   const location = useLocation();
   const [reviewCount, setReviewCount] = useState(0);
@@ -82,6 +85,20 @@ export const Navbar: React.FC = () => {
         </Link>
       </div>
       <div className="flex items-center gap-1 sm:gap-4">
+        {seamlessEnabled ? (
+          <button
+            type="button"
+            onClick={() => openBillingModal({ tab: 'plans' })}
+            className="inline-flex items-center gap-1.5 rounded-full border border-blue-200 bg-blue-50 px-2.5 py-1 text-xs font-medium text-blue-700 hover:bg-blue-100 transition"
+            title={zh ? '查看积分余额、套餐与扫码充值' : 'Plans, Credits & Top-up'}
+          >
+            <Zap size={13} className="text-blue-600" />
+            <span>
+              {store ? store.availableCredits.toLocaleString() : '…'}
+              <span className="hidden sm:inline"> {zh ? '积分' : 'Cr'}</span>
+            </span>
+          </button>
+        ) : null}
         <Link to="/search" className={`p-2 rounded transition ${active('/search') ? 'bg-blue-50 text-blue-600' : 'hover:bg-gray-100 text-gray-600'}`} title={t('common.search')}><Search size={20} /></Link>
         <Suspense fallback={null}><NotificationBell /></Suspense>
         <LanguageSwitcher compact />
@@ -96,6 +113,16 @@ export const Navbar: React.FC = () => {
               <p className="text-xs text-gray-400 truncate">{user?.email}</p>
             </div>
             <Link onClick={() => setMenuOpen(false)} to="/profile" className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-gray-50"><User size={16} /> {t('nav.profile')}</Link>
+            {seamlessEnabled ? (
+              <button
+                type="button"
+                onClick={() => { setMenuOpen(false); openBillingModal({ tab: 'plans' }); }}
+                className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-blue-700 hover:bg-blue-50"
+              >
+                <Sparkles size={16} />
+                {zh ? '套餐与积分中心' : 'Plans & Credits'}
+              </button>
+            ) : null}
             {user?.platformRole === 'super_admin' ? <Link onClick={() => setMenuOpen(false)} to="/admin" className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm hover:bg-gray-50"><Shield size={16} /> {t('nav.admin')}</Link> : null}
             <button onClick={async () => { await logout(); navigate('/'); }} className="w-full flex items-center gap-2 px-3 py-2 rounded-lg text-sm text-red-600 hover:bg-red-50"><LogOut size={16} /> {t('nav.logout')}</button>
           </div> : null}

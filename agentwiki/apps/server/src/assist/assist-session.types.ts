@@ -6,13 +6,14 @@ export interface AgentDocumentReceipt { operation: 'updated' | 'created'; pageId
 export type AgentAutoResult = { action: 'answer'; summary: string } | { action: 'update'; summary: string; changes: string } | { action: 'create'; summary: string; title: string; changes: string };
 export type AgentTurnStatus = 'queued' | 'running' | 'done' | 'failed' | 'cancelled';
 /** Safe, provider-independent reasons that may cross the session API boundary. */
-export type AgentFailureCode = 'timeout' | 'invalid_output' | 'service_unavailable' | 'rate_limited' | 'output_limit';
+export type AgentFailureCode = 'timeout' | 'invalid_output' | 'service_unavailable' | 'rate_limited' | 'output_limit' | 'insufficient_credits';
 const AGENT_FAILURE_MESSAGES: Record<AgentFailureCode, string> = {
   timeout: 'Assistant execution timed out. No document changes were saved. This does not indicate missing document permissions.',
   invalid_output: 'Assistant returned an invalid response format; no document changes were saved.',
   service_unavailable: 'Assistant service is unavailable; no document changes were saved.',
   rate_limited: 'Assistant service is busy or rate limited; no document changes were saved.',
   output_limit: 'Assistant response exceeded the output limit; no document changes were saved.',
+  insufficient_credits: 'Insufficient UniHub credits or seat entitlement; no document changes were saved.',
 };
 export const safeAgentFailureMessage = (code: AgentFailureCode): string => AGENT_FAILURE_MESSAGES[code];
 

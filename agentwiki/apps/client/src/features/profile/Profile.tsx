@@ -3,13 +3,14 @@ import { Link } from 'react-router-dom';
 import api from '../../api/client';
 import { apiErrorCode, apiErrorMessage } from '../../api/error-message';
 import { useAuth } from '../../context/AuthContext';
-import { Mail, Calendar, Save, X, Key, Copy, Check, RefreshCw, Trash2, AlertTriangle, Bot } from 'lucide-react';
+import { Mail, Calendar, Save, X, Key, Copy, Check, RefreshCw, Trash2, AlertTriangle, Bot, Sparkles, Wallet, Zap } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 import { ModalDialog } from '../../components/ModalDialog';
 import { UserAvatar } from '../../components/UserAvatar';
 import { AgentStatusBadge, type AgentConnectionStatus } from '../agent/AgentStatusBadge';
 import { uniHubRedirectUrl } from '../auth/unihubNavigation';
 import { useUniHubStatus } from '../auth/useUniHubStatus';
+import { useBilling } from '../billing/BillingContext';
 
 interface OwnedAgent extends AgentConnectionStatus {
   id: string;
@@ -21,8 +22,10 @@ interface OwnedAgent extends AgentConnectionStatus {
 export const Profile: React.FC = () => {
   const { token, user, login } = useAuth();
   const uniHubStatus = useUniHubStatus(token, Boolean(token));
+  const { store: billingStore, openBillingModal } = useBilling();
   const consoleUrl = uniHubStatus?.bound && uniHubRedirectUrl(uniHubStatus.consoleUrl);
-  const { t } = useLanguage();
+  const { language, t } = useLanguage();
+  const zh = language === 'zh-CN';
   const [formData, setFormData] = useState({ name: '', email: '' });
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -179,7 +182,7 @@ export const Profile: React.FC = () => {
       <h1 className="text-2xl font-bold mb-6">{t('profile.title')}</h1>
       <div className="mb-4 flex flex-wrap gap-4">
         <Link to="/guide/obsidian" className="text-sm text-blue-600">{t('nav.obsidian')} →</Link>
-        {uniHubStatus?.enabled ? (
+        {uniHubStatus?.enabled && !uniHubStatus?.seamless ? (
           <>
             {consoleUrl
               ? <a href={consoleUrl} className="text-sm text-blue-600">{t('unihub.open')}</a>
@@ -188,6 +191,51 @@ export const Profile: React.FC = () => {
           </>
         ) : null}
       </div>
+
+      {uniHubStatus?.seamless ? (
+        <div className="bg-gradient-to-r from-blue-50 via-white to-indigo-50 rounded-lg shadow-sm border border-blue-200 p-6 mb-6">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-semibold flex items-center gap-2 text-gray-900">
+                <Sparkles size={20} className="text-blue-600" />
+                {zh ? 'AI 套餐、积分与钱包中心' : 'AI Plans, Credits & Wallet'}
+              </h2>
+              <p className="text-sm text-gray-600 mt-1">
+                {billingStore ? (
+                  <span className="inline-flex flex-wrap items-center gap-3">
+                    <span className="inline-flex items-center gap-1 font-medium text-blue-700">
+                      <Zap size={14} />
+                      {zh ? `可用积分：${billingStore.availableCredits.toLocaleString()}` : `Credits: ${billingStore.availableCredits.toLocaleString()}`}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-gray-700">
+                      <Wallet size={14} />
+                      {zh ? `钱包余额：¥${billingStore.walletYuan}` : `Wallet: ¥${billingStore.walletYuan}`}
+                    </span>
+                  </span>
+                ) : (
+                  zh ? '站内管理天枢 Pro 会员、按量积分包与扫码充值，AI 写作助手自动托管计费' : 'Manage memberships, credit packs, and QR wallet top-ups directly in AgentWiki'
+                )}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => openBillingModal({ tab: 'plans' })}
+                className="rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              >
+                {zh ? '开通套餐 / 购买积分' : 'Plans & Packs'}
+              </button>
+              <button
+                type="button"
+                onClick={() => openBillingModal({ tab: 'topup' })}
+                className="rounded-lg border border-blue-300 bg-white px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
+              >
+                {zh ? '扫码充值钱包' : 'Top up Wallet'}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {error && !showKeyConfirm ? (
         <div className="mb-4 p-3 bg-red-50 text-red-600 rounded-md text-sm flex items-center justify-between">

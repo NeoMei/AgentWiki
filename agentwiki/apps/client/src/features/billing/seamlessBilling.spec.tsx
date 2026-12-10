@@ -1,0 +1,238 @@
+import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import api from '../../api/client';
+import { LanguageProvider } from '../../context/LanguageContext';
+import { SeamlessUniHubAuthPanel } from '../auth/SeamlessUniHubAuthPanel';
+import { unauthorizedRedirect } from '../auth/unauthorizedRedirect';
+import { BillingModal } from './BillingModal';
+import { encodeQrMatrix, QrCodeSvg } from './qrCodeSvg';
+
+describe('Seamless UniHub frontend auth & in-app billing', () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('exempts /auth/unihub/seamless/* endpoints from global 401 redirect', () => {
+    expect(unauthorizedRedirect('/auth/unihub/seamless/login', '/dashboard', '')).toBeNull();
+    expect(unauthorizedRedirect('/auth/unihub/seamless/bind-legacy', '/', '')).toBeNull();
+    expect(unauthorizedRedirect('/spaces/1', '/spaces/1', '')).toBe('/');
+  });
+
+  it('encodes valid ISO 18004 QR matrices with intact 7x7 finder corners and renders inline SVG', () => {
+    const matrix = encodeQrMatrix('weixin://wxpay/bizpayurl?pr=NWY5MzE0Mg');
+    expect(matrix.length).toBeGreaterThanOrEqual(21);
+    expect((matrix.length - 17) % 4).toBe(0);
+    // Top-left 7x7 finder outer border & center module must be dark
+    for (let i = 0; i < 7; i += 1) {
+      expect(matrix[0][i]).toBe(true);
+      expect(matrix[6][i]).toBe(true);
+      expect(matrix[i][0]).toBe(true);
+      expect(matrix[i][6]).toBe(true);
+    }
+    expect(matrix[3][3]).toBe(true);
+    expect(matrix[1][1]).toBe(false);
+
+    render(<QrCodeSvg value="https://qr.alipay.com/bax09281test" label="Test QR" />);
+    expect(screen.getByRole('img', { name: 'Test QR' }).tagName.toLowerCase()).toBe('svg');
+  });
+
+  it('completes legacy AgentWiki inline email verification and multi-account selection without external redirect', async () => {
+    const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/auth/unihub/seamless/login') {
+        return {
+          data: {
+            status: 'legacy_migration_verification_required',
+            verificationId: 'ver_legacy_1',
+            maskedEmail: 'f***@agentwiki.org',
+            requirePassword: true,
+            resendAfter: 60,
+          },
+        } as any;
+      }
+      if (url === '/auth/unihub/seamless/code/verify') {
+        expect(body).toMatchObject({ verificationId: 'ver_legacy_1', code: '667788' });
+        return {
+          data: {
+            status: 'account_required',
+            authorizationId: 'authz_multi_1',
+            accounts: [
+              { id: 'acc_personal', name: '个人空间账户', kind: 'personal' },
+              { id: 'acc_ent', name: '天枢研发企业版', kind: 'enterprise' },
+            ],
+          },
+        } as any;
+      }
+      if (url === '/auth/unihub/seamless/authorize') {
+        expect(body).toEqual({ authorizationId: 'authz_multi_1', accountId: 'acc_ent' });
+        return {
+          data: {
+            status: 'issued',
+            access_token: 'jwt_agentwiki_123',
+            user: { id: 'u_legacy', email: 'founder@agentwiki.org', name: 'Founder', authSource: 'unihub' },
+          },
+        } as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    const onAuthenticated = vi.fn();
+    render(
+      <LanguageProvider>
+        <SeamlessUniHubAuthPanel onAuthenticated={onAuthenticated} />
+      </LanguageProvider>,
+    );
+
+    fireEvent.change(screen.getByLabelText(/^(邮箱地址|Email)$/), { target: { value: 'founder@agentwiki.org' } });
+    fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'OldPass123' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(登录工作台|Sign In)$/ }));
+
+    // Transitions inline to legacy migration email code verification
+    const codeInput = await screen.findByPlaceholderText(/6 位邮箱验证码|6-digit email code/i);
+    fireEvent.change(codeInput, { target: { value: '667788' } });
+    fireEvent.click(screen.getByRole('button', { name: /完成验证|Complete/i }));
+
+    // Transitions inline to multi-account selector
+    const entBtn = await screen.findByText('天枢研发企业版');
+    fireEvent.click(entBtn);
+
+    await waitFor(() => {
+      expect(onAuthenticated).toHaveBeenCalledWith(
+        'jwt_agentwiki_123',
+        expect.objectContaining({ id: 'u_legacy', authSource: 'unihub' }),
+      );
+    });
+    expect(postSpy).toHaveBeenCalledTimes(3);
+  });
+
+  it('switches BillingModal to QR top-up when wallet balance is below package price and renders payment QR', async () => {
+    const initialStore = {
+      account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+      currency: 'CNY',
+      versionId: 'ver_1',
+      availableCredits: 120,
+      heldCredits: 0,
+      availableUnits: '120000000',
+      walletMinor: 900, // ¥9.00
+      walletYuan: '9.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'pack_5000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 3900, packCredits: 5000 }, // ¥39.00 -> shortfall ¥30
+          display: { name: '知识加速包 · 5,000 积分', description: '90 天有效', benefits: ['5,000 积分'] },
+        },
+      ],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat', 'alipay'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/billing/store') return { data: initialStore } as any;
+      if (url === '/billing/topups/top_1') return { data: { id: 'top_1', status: 'pending', amountMinor: 3000 } } as any;
+      throw new Error('Unexpected GET ' + url);
+    });
+
+    vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/billing/topups') {
+        expect(body).toEqual({ provider: 'wechat', amountYuan: 30 });
+        return {
+          data: {
+            id: 'top_1',
+            status: 'pending',
+            amountMinor: 3000,
+            codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST30YUAN',
+          },
+        } as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={initialStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    expect(screen.getByText('知识加速包 · 5,000 积分')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+
+    // Automatically redirected to Wallet Top-up tab with ¥30 shortfall pre-filled
+    const generateBtn = await screen.findByRole('button', { name: /(生成|Generate) ¥30/i });
+    fireEvent.click(generateBtn);
+
+    const qrImg = await screen.findByRole('img', { name: /扫码充值二维码|Top-up QR Code/i });
+    expect(qrImg.tagName.toLowerCase()).toBe('svg');
+  });
+
+  it('reuses the same checkout idempotencyKey when retrying after a transient 502 error', async () => {
+    const fundedStore = {
+      account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+      currency: 'CNY',
+      versionId: 'ver_1',
+      availableCredits: 100,
+      heldCredits: 0,
+      availableUnits: '100000000',
+      walletMinor: 10000,
+      walletYuan: '100.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'pack_1000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 990, packCredits: 1000 },
+          display: { name: '轻量体验包 · 1,000 积分', description: '90 天有效', benefits: ['1,000 积分'] },
+        },
+      ],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: fundedStore } as any);
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/billing/checkout') {
+        attempt += 1;
+        seenKeys.push(body.idempotencyKey);
+        if (attempt === 1) {
+          const err: any = new Error('Gateway timeout');
+          err.response = { status: 502, data: { message: 'Temporary upstream timeout' } };
+          throw err;
+        }
+        return { data: { order: { id: 'ord_1' }, store: fundedStore } } as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={fundedStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    const buyBtn = screen.getByRole('button', { name: /购买积分包|Buy Pack/i });
+    fireEvent.click(buyBtn);
+    await screen.findByText('Temporary upstream timeout');
+
+    // Second click retries with the exact same idempotencyKey
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    await waitFor(() => {
+      expect(seenKeys).toHaveLength(2);
+    });
+    expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+});

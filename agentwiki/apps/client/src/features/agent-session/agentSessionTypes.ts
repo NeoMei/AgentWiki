@@ -2,7 +2,7 @@ import type { AssistSnapshot, AssistCandidate } from '../page/assistCandidate';
 import type { AssistRequest, AssistNotesEvent } from '../page/AgentAssistPanel';
 import type { AssistTarget } from '../page/assistTargets';
 export type AgentTurnMode = 'auto' | 'question' | 'proposal';
-export type AgentFailureCode = 'timeout' | 'invalid_output' | 'service_unavailable' | 'rate_limited' | 'output_limit';
+export type AgentFailureCode = 'timeout' | 'invalid_output' | 'service_unavailable' | 'rate_limited' | 'output_limit' | 'insufficient_credits';
 export interface AgentDocumentReceipt { operation: 'updated' | 'created'; pageId: string; title: string; updatedAt: string; url: string }
 export interface AgentAnnotation { id: string; body: string; quote: string }
 export interface AgentReference { pageId: string; title: string; updatedAt?: string; path?: string }
