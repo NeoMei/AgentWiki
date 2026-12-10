@@ -10,6 +10,7 @@ const LazyBillingModal = lazy(() =>
 export type BillingModalTab = 'plans' | 'topup' | 'activity';
 
 export interface BillingStoreSummary {
+  authRequired?: boolean;
   account: { id: string; name: string; kind: 'personal' | 'enterprise'; canPurchase?: boolean } | null;
   currency: string;
   versionId: string | null;
@@ -52,9 +53,27 @@ const BillingContext = createContext<BillingContextValue>({
   closeBillingModal: () => {},
 });
 
+const BillingModalLoadingShell: React.FC<{ onClose: () => void }> = ({ onClose }) => (
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-busy="true"
+    onClick={onClose}
+    className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
+  >
+    <div
+      onClick={(e) => e.stopPropagation()}
+      className="flex items-center gap-3 rounded-2xl border border-gray-200 bg-white px-6 py-5 text-sm font-medium text-gray-700 shadow-2xl"
+    >
+      <span className="h-4 w-4 animate-spin rounded-full border-2 border-blue-600 border-t-transparent" />
+      <span>正在打开套餐与积分中心…</span>
+    </div>
+  </div>
+);
+
 export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { token, user } = useAuth();
-  const eligibleSession = Boolean(token && user && !user.mustChangePassword && user.authSource === 'unihub');
+  const eligibleSession = Boolean(token && user && !user.mustChangePassword);
   const uniHubStatus = useUniHubStatus(token, eligibleSession);
   const seamlessEnabled = Boolean(eligibleSession && uniHubStatus?.seamless);
 
@@ -79,13 +98,16 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, [seamlessEnabled]);
 
   useEffect(() => {
-    if (!seamlessEnabled) {
+    if (!eligibleSession || uniHubStatus?.seamless === false) {
       setStore(null);
       setModalOpen(false);
       return;
     }
+    if (!seamlessEnabled) {
+      return;
+    }
     void refreshStore();
-  }, [seamlessEnabled, refreshStore, user?.id]);
+  }, [eligibleSession, uniHubStatus?.seamless, seamlessEnabled, refreshStore, token, user?.id]);
 
   const openBillingModal = useCallback((options?: { tab?: BillingModalTab; hint?: string }) => {
     setInitialTab(options?.tab || 'plans');
@@ -100,13 +122,13 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   useEffect(() => {
     const onOpenEvent = (event: Event) => {
-      if (!seamlessEnabled) return;
+      if (!eligibleSession) return;
       const custom = event as CustomEvent<{ tab?: BillingModalTab; hint?: string }>;
       openBillingModal(custom.detail);
     };
     window.addEventListener(OPEN_BILLING_MODAL_EVENT, onOpenEvent);
     return () => window.removeEventListener(OPEN_BILLING_MODAL_EVENT, onOpenEvent);
-  }, [openBillingModal, seamlessEnabled]);
+  }, [openBillingModal, eligibleSession]);
 
   return (
     <BillingContext.Provider
@@ -120,8 +142,8 @@ export const BillingProvider: React.FC<{ children: React.ReactNode }> = ({ child
       }}
     >
       {children}
-      {modalOpen && seamlessEnabled ? (
-        <Suspense fallback={null}>
+      {modalOpen && eligibleSession ? (
+        <Suspense fallback={<BillingModalLoadingShell onClose={closeBillingModal} />}>
           <LazyBillingModal
             initialTab={initialTab}
             hint={hint}

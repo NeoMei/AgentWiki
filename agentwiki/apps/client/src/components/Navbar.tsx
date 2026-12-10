@@ -94,8 +94,14 @@ export const Navbar: React.FC = () => {
           >
             <Zap size={13} className="text-blue-600" />
             <span>
-              {store ? store.availableCredits.toLocaleString() : '…'}
-              <span className="hidden sm:inline"> {zh ? '积分' : 'Cr'}</span>
+              {store?.authRequired ? (
+                zh ? '套餐与积分' : 'Plans & Credits'
+              ) : (
+                <>
+                  {store ? store.availableCredits.toLocaleString() : '…'}
+                  <span className="hidden sm:inline"> {zh ? '积分' : 'Cr'}</span>
+                </>
+              )}
             </span>
           </button>
         ) : null}

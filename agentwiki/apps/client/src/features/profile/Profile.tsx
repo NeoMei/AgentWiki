@@ -201,7 +201,7 @@ export const Profile: React.FC = () => {
                 {zh ? 'AI 套餐、积分与钱包中心' : 'AI Plans, Credits & Wallet'}
               </h2>
               <p className="text-sm text-gray-600 mt-1">
-                {billingStore ? (
+                {billingStore && !billingStore.authRequired ? (
                   <span className="inline-flex flex-wrap items-center gap-3">
                     <span className="inline-flex items-center gap-1 font-medium text-blue-700">
                       <Zap size={14} />

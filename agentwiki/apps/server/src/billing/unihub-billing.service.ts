@@ -33,17 +33,26 @@ export class UniHubBillingService implements OnModuleInit {
     }
   }
 
-  private async resolveUserBearer(localUserId: string, unihubSid?: string): Promise<string> {
+  private async tryResolveUserBearer(localUserId: string, unihubSid?: string): Promise<string | null> {
     if (!this.client.enabled) {
       throw new UniHubBillingException('当前环境未开启统一计费服务', 404, 'BILLING_DISABLED');
     }
     const session = unihubSid
       ? await this.sessions.readSeamlessSession(unihubSid, localUserId)
       : (await this.sessions.readActiveSeamlessSessionForUser(localUserId))?.session ?? null;
-    if (!session?.accessToken) {
-      throw new UniHubBillingException('登录凭证已失效，请重新登录以管理套餐与充值', 401, 'AUTH_REQUIRED');
+    return session?.accessToken || null;
+  }
+
+  private async resolveUserBearer(localUserId: string, unihubSid?: string): Promise<string> {
+    const accessToken = await this.tryResolveUserBearer(localUserId, unihubSid);
+    if (!accessToken) {
+      throw new UniHubBillingException(
+        '当前会话尚未激活统一计费凭证，请在弹窗内验证统一账号',
+        409,
+        'UNIHUB_AUTH_REQUIRED',
+      );
     }
-    return session.accessToken;
+    return accessToken;
   }
 
   private async callDevice<T = any>(
@@ -59,13 +68,47 @@ export class UniHubBillingService implements OnModuleInit {
       bearer,
     });
     if (res.status === 401) {
-      throw new UniHubBillingException('统一账号登录态已过期，请重新登录', 401, 'AUTH_REQUIRED');
+      throw new UniHubBillingException(
+        '统一计费凭证已过期，请在弹窗内重新验证统一账号',
+        409,
+        'UNIHUB_AUTH_REQUIRED',
+      );
     }
     return res;
   }
 
+  private emptyAuthRequiredSummary() {
+    return {
+      authRequired: true,
+      account: null,
+      currency: 'CNY',
+      versionId: null,
+      availableCredits: 0,
+      heldCredits: 0,
+      availableUnits: '0',
+      walletMinor: 0,
+      walletYuan: '0.00',
+      walletFrozen: false,
+      creditPacks: [],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat', 'alipay'],
+      orders: [],
+    };
+  }
+
   async getStoreSummary(localUserId: string, unihubSid?: string) {
-    const res = await this.callDevice<any>('/api/device/store', localUserId, unihubSid);
+    const bearer = await this.tryResolveUserBearer(localUserId, unihubSid);
+    if (!bearer) {
+      return this.emptyAuthRequiredSummary();
+    }
+    const res = await this.client.request<any>('/api/device/store', {
+      method: 'GET',
+      bearer,
+    });
+    if (res.status === 401) {
+      return this.emptyAuthRequiredSummary();
+    }
     if (!res.ok || !res.data) {
       throw new UniHubBillingException(
         res.data?.error || '获取账户积分与套餐信息失败',
@@ -84,6 +127,7 @@ export class UniHubBillingService implements OnModuleInit {
     const cards: any[] = Array.isArray(d.catalog?.cards) ? d.catalog.cards : [];
 
     return {
+      authRequired: false,
       account: d.account || null,
       currency: d.currency || 'CNY',
       versionId: d.catalog?.versionId || null,

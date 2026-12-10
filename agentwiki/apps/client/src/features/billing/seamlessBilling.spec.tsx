@@ -1,9 +1,11 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import api from '../../api/client';
+import api, { writeAuthSession } from '../../api/client';
+import { AuthProvider } from '../../context/AuthContext';
 import { LanguageProvider } from '../../context/LanguageContext';
 import { SeamlessUniHubAuthPanel } from '../auth/SeamlessUniHubAuthPanel';
 import { unauthorizedRedirect } from '../auth/unauthorizedRedirect';
+import { BillingProvider, useBilling } from './BillingContext';
 import { BillingModal } from './BillingModal';
 import { encodeQrMatrix, QrCodeSvg } from './qrCodeSvg';
 
@@ -234,5 +236,132 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     });
     expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/i);
     expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
+
+  it('opens BillingModal for a pre-upgrade logged-in user (no authSource) and upgrades session in-place after inline verification', async () => {
+    // Simulate a pre-upgrade localStorage session where user.authSource is undefined
+    writeAuthSession('legacy-native-jwt', {
+      id: 'u_existing',
+      email: 'existing@agentwiki.org',
+      name: 'Existing User',
+    });
+
+    let authenticated = false;
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/auth/unihub/status') {
+        return { data: { enabled: true, seamless: true, defaultLogin: true } } as any;
+      }
+      if (url === '/auth/unihub/seamless/methods') {
+        return {
+          data: {
+            signIn: { methods: [{ identifier: 'email', password: true, verificationCode: true }] },
+            signUp: { enabled: true, identifiers: ['phone', 'email'], password: true, verify: true },
+            forgotPassword: { email: true, phone: true },
+          },
+        } as any;
+      }
+      if (url === '/billing/store') {
+        if (!authenticated) {
+          return {
+            data: {
+              authRequired: true,
+              account: null,
+              currency: 'CNY',
+              versionId: null,
+              availableCredits: 0,
+              heldCredits: 0,
+              availableUnits: '0',
+              walletMinor: 0,
+              walletYuan: '0.00',
+              walletFrozen: false,
+              creditPacks: [],
+              memberships: [],
+              activeSubscriptions: [],
+              providers: ['wechat', 'alipay'],
+              orders: [],
+            },
+          } as any;
+        }
+        return {
+          data: {
+            authRequired: false,
+            account: { id: 'acc_upgraded', name: '个人账户', kind: 'personal' },
+            currency: 'CNY',
+            versionId: 'ver_live_1',
+            availableCredits: 8000,
+            heldCredits: 0,
+            availableUnits: '8000000000',
+            walletMinor: 5000,
+            walletYuan: '50.00',
+            walletFrozen: false,
+            creditPacks: [
+              {
+                tierId: 'pack_5000',
+                productType: 'credit_pack',
+                rule: { priceMinor: 3900, packCredits: 5000 },
+                display: { name: '知识加速包 · 5,000 积分', description: '90 天有效', benefits: ['5,000 积分'] },
+              },
+            ],
+            memberships: [],
+            activeSubscriptions: [],
+            providers: ['wechat', 'alipay'],
+            orders: [],
+          },
+        } as any;
+      }
+      throw new Error('Unexpected GET ' + url);
+    });
+
+    vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/auth/unihub/seamless/login') {
+        expect(body.identifier).toBe('existing@agentwiki.org');
+        authenticated = true;
+        return {
+          data: {
+            status: 'issued',
+            access_token: 'upgraded-seamless-jwt',
+            user: {
+              id: 'u_existing',
+              email: 'existing@agentwiki.org',
+              name: 'Existing User',
+              authSource: 'unihub',
+            },
+          },
+        } as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    const TriggerButton = () => {
+      const { openBillingModal } = useBilling();
+      return (
+        <button type="button" onClick={() => openBillingModal({ tab: 'plans' })}>
+          开通套餐 / 购买积分
+        </button>
+      );
+    };
+
+    render(
+      <LanguageProvider>
+        <AuthProvider>
+          <BillingProvider>
+            <TriggerButton />
+          </BillingProvider>
+        </AuthProvider>
+      </LanguageProvider>,
+    );
+
+    // Click button immediately opens BillingModal with pre-filled email inline verification
+    fireEvent.click(screen.getByRole('button', { name: '开通套餐 / 购买积分' }));
+    const emailInput = await screen.findByLabelText(/^(邮箱地址|Email)$/);
+    expect((emailInput as HTMLInputElement).value).toBe('existing@agentwiki.org');
+
+    fireEvent.change(screen.getByLabelText(/^(密码|Password)$/), { target: { value: 'SecretPass123' } });
+    fireEvent.click(screen.getByRole('button', { name: /^(登录工作台|Sign In)$/ }));
+
+    // Transitions seamlessly in-place to live plans & credits without closing modal
+    expect(await screen.findByText('知识加速包 · 5,000 积分')).toBeInTheDocument();
+    expect(screen.getByText('8,000')).toBeInTheDocument();
+    writeAuthSession(null, null);
   });
 });
