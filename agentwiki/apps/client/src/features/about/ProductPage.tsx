@@ -15,6 +15,7 @@ import { GlobalNavigation } from '../../components/GlobalNavigation';
 import { safeReturnTo } from '../auth/safeReturnTo';
 import { safeUniHubEntryHref, safeUniHubReturnTo, uniHubEntryHref, uniHubOriginalLoginHref, uniHubStartHref } from '../auth/unihubNavigation';
 import { useUniHubStatus } from '../auth/useUniHubStatus';
+import { SeamlessUniHubAuthPanel } from '../auth/SeamlessUniHubAuthPanel';
 import { apiErrorMessage } from '../../api/error-message';
 import { authEmailError, type AuthEmailError } from '../auth/auth-email-error';
 import { authFormError } from '../auth/auth-form-validation';
@@ -53,7 +54,8 @@ export const ProductPage: React.FC = () => {
   const workspaceReturnTo = intent === 'workspace' ? safeNativeReturnTo(location.state?.workspaceReturnTo) : null;
   const returnTarget = safeReturnTo(query.get('returnTo')) ?? workspaceReturnTo;
   const checkingUniHub = !uniHubStatus && !hubReturnTo && authMode === 'login';
-  const primaryUniHub = uniHubStatus?.defaultLogin === true && !hubReturnTo && authMode === 'login';
+  const seamlessUniHub = uniHubStatus?.seamless === true;
+  const primaryUniHub = !seamlessUniHub && uniHubStatus?.defaultLogin === true && !hubReturnTo && authMode === 'login';
 
   useEffect(() => {
     if (!authIntent || token) return;
@@ -61,9 +63,9 @@ export const ProductPage: React.FC = () => {
   }, [authIntent, token]);
 
   useEffect(() => {
-    if (!authIntent || token || checkingUniHub || authMode !== 'login') return;
+    if (!authIntent || token || checkingUniHub || seamlessUniHub || authMode !== 'login') return;
     (primaryUniHub ? uniHubLinkRef.current : emailInputRef.current)?.focus({ preventScroll: true });
-  }, [authIntent, authMode, checkingUniHub, primaryUniHub, token]);
+  }, [authIntent, authMode, checkingUniHub, primaryUniHub, seamlessUniHub, token]);
 
   useEffect(() => {
     if (emailError && !isSubmitting) emailInputRef.current?.focus();
@@ -246,6 +248,30 @@ export const ProductPage: React.FC = () => {
                     {t(hubIntent ? 'unihub.nativePrompt' : onboardIntent ? 'auth.onboardPrompt' : 'auth.workspacePrompt')}
                   </div>
                 ) : null}
+                {seamlessUniHub ? (
+                  <>
+                    {logoutFailed ? (
+                      <div role="alert" className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg text-sm text-red-600 text-center">
+                        {zh ? '已退出此浏览器，服务器退出状态未能确认。' : 'Signed out in this browser. Server sign-out could not be confirmed.'}
+                      </div>
+                    ) : null}
+                    <SeamlessUniHubAuthPanel
+                      initialMode={authMode}
+                      onAuthenticated={(newToken, newUser) => {
+                        if (login(newToken, newUser) === false) return;
+                        if (newUser?.mustChangePassword) {
+                          navigate('/change-password', {
+                            replace: true,
+                            state: { passwordUserId: newUser.id, passwordReturnTo: returnTarget },
+                          });
+                        } else {
+                          navigate(returnTarget ?? '/dashboard', { replace: true });
+                        }
+                      }}
+                    />
+                  </>
+                ) : (
+                  <>
                 {/* Tab Switcher */}
                 <div role="tablist" aria-label={zh ? '账户操作' : 'Account action'} className="flex gap-1 p-1 bg-gray-100 rounded-lg mb-6">
                   <button
@@ -403,12 +429,14 @@ export const ProductPage: React.FC = () => {
                     )}
                   </button>
                   </form>}
-                  {uniHubStatus?.enabled && !primaryUniHub && !hubReturnTo && authMode === 'login' ? (
+                  {uniHubStatus?.enabled && !seamlessUniHub && !primaryUniHub && !hubReturnTo && authMode === 'login' ? (
                     <a href={uniHubStartHref(safeUniHubReturnTo(returnTarget))} className="mt-3 block rounded-lg border border-gray-300 px-4 py-3 text-center text-sm font-medium text-gray-800 hover:bg-gray-50">
                       {t('unihub.signIn')}
                     </a>
                   ) : null}
                 </div>
+                  </>
+                )}
               </div>
             ) : (
               <div className="bg-white rounded-xl shadow-lg border border-gray-200 p-8 text-center">

@@ -3,8 +3,14 @@ import { AgentExecutionProgress } from './assist-progress';
 export type ModelTier = 'free' | 'paid';
 export type FailureCode =
   | 'auth_failed' | 'binary_unavailable' | 'budget_exhausted' | 'cancelled'
-  | 'configuration_error' | 'invalid_output' | 'model_unavailable'
+  | 'configuration_error' | 'insufficient_credits' | 'invalid_output' | 'model_unavailable'
   | 'no_models' | 'output_limit' | 'process_error' | 'rate_limited' | 'timeout';
+
+export interface UniHubOpencodeProvider {
+  baseURL: string;
+  apiKey: string;
+  models: string[];
+}
 
 export type StreamChunkCallback = (chunk: string) => void;
 export type AgentAutoAction = 'answer' | 'update' | 'create';
@@ -12,6 +18,7 @@ export interface AgentAutoActions { update: boolean; create: boolean }
 
 export interface AssistInput {
   intent: string;
+  requestedByUserId?: string | null;
   mode?: AgentTurnMode;
   /** Computed by the application from current access; never taken from a prompt. */
   actions?: AgentAutoActions;
@@ -52,6 +59,7 @@ export type OpencodeAttemptOptions = Pick<AssistInput, 'signal' | 'mode' | 'onAn
   actions?: AgentAutoActions;
   stage?: 'decision';
   action?: AgentAutoAction;
+  unihubProvider?: UniHubOpencodeProvider;
 };
 
 export class OpencodeExecutionError extends Error {

@@ -12,6 +12,7 @@ import {
   type SpaceWorkspaceMode,
 } from './features/space-workspace/SpaceWorkspaceContext';
 import { NavigationGuardProvider } from './features/space-workspace/workspaceNavigation';
+import { BillingProvider } from './features/billing/BillingContext';
 
 const Layout = lazy(() => import('./components/Layout').then((module) => ({ default: module.Layout })));
 const ProductPage = lazy(() => import('./features/about/ProductPage').then((module) => ({ default: module.ProductPage })));
@@ -179,9 +180,11 @@ const AppProviders: React.FC = () => (
   <LanguageProvider>
     <ErrorBoundary>
       <AuthProvider>
-        <NavigationGuardProvider>
-          <AppRoutes />
-        </NavigationGuardProvider>
+        <BillingProvider>
+          <NavigationGuardProvider>
+            <AppRoutes />
+          </NavigationGuardProvider>
+        </BillingProvider>
       </AuthProvider>
     </ErrorBoundary>
   </LanguageProvider>

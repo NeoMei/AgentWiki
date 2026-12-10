@@ -219,6 +219,7 @@ export class AssistQueue implements OnModuleInit, OnModuleDestroy {
       }
       const result = await this.runner.run({
         intent: task.intent, pageSnapshot: task.pageSnapshot, mode: task.mode,
+        ...(task.requestedByUserId ? { requestedByUserId: task.requestedByUserId } : {}),
         ...execution, signal: abort.signal,
         leaseExpiresAtMs: task.leaseExpiresAtMs,
         isActive: () => this.isTaskActive(task),

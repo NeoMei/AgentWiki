@@ -1,0 +1,246 @@
+import { Injectable, OnModuleInit } from '@nestjs/common';
+import { randomUUID } from 'node:crypto';
+import { SeamlessUniHubAuthService } from '../core/auth/unihub/seamless-unihub-auth.service';
+import { SeamlessUniHubClient } from '../core/auth/unihub/seamless-unihub-client';
+import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service';
+import { UniHubBillingException, UniHubManagedKeyService } from './unihub-managed-key.service';
+
+export function formatUnitsToCredits(unitsStr?: string | number | null): number {
+  try {
+    const units = BigInt(unitsStr ?? '0');
+    const whole = units / 1_000_000n;
+    const fraction = Number(units % 1_000_000n) / 1_000_000;
+    return Number((Number(whole) + fraction).toFixed(2));
+  } catch {
+    return 0;
+  }
+}
+
+@Injectable()
+export class UniHubBillingService implements OnModuleInit {
+  constructor(
+    private readonly client: SeamlessUniHubClient,
+    private readonly sessions: UniHubSessionService,
+    private readonly managedKeys: UniHubManagedKeyService,
+    private readonly seamlessAuth: SeamlessUniHubAuthService,
+  ) {}
+
+  onModuleInit() {
+    if (this.client.enabled) {
+      this.seamlessAuth.registerOnSessionIssued((localUserId) => {
+        void this.managedKeys.ensureManagedApiKeyForUser(localUserId).catch(() => undefined);
+      });
+    }
+  }
+
+  private async resolveUserBearer(localUserId: string, unihubSid?: string): Promise<string> {
+    if (!this.client.enabled) {
+      throw new UniHubBillingException('当前环境未开启统一计费服务', 404, 'BILLING_DISABLED');
+    }
+    const session = unihubSid
+      ? await this.sessions.readSeamlessSession(unihubSid, localUserId)
+      : (await this.sessions.readActiveSeamlessSessionForUser(localUserId))?.session ?? null;
+    if (!session?.accessToken) {
+      throw new UniHubBillingException('登录凭证已失效，请重新登录以管理套餐与充值', 401, 'AUTH_REQUIRED');
+    }
+    return session.accessToken;
+  }
+
+  private async callDevice<T = any>(
+    endpoint: string,
+    localUserId: string,
+    unihubSid: string | undefined,
+    options: { method?: string; body?: unknown } = {},
+  ) {
+    const bearer = await this.resolveUserBearer(localUserId, unihubSid);
+    const res = await this.client.request<T>(endpoint, {
+      method: options.method || 'GET',
+      body: options.body,
+      bearer,
+    });
+    if (res.status === 401) {
+      throw new UniHubBillingException('统一账号登录态已过期，请重新登录', 401, 'AUTH_REQUIRED');
+    }
+    return res;
+  }
+
+  async getStoreSummary(localUserId: string, unihubSid?: string) {
+    const res = await this.callDevice<any>('/api/device/store', localUserId, unihubSid);
+    if (!res.ok || !res.data) {
+      throw new UniHubBillingException(
+        res.data?.error || '获取账户积分与套餐信息失败',
+        res.status || 502,
+        'STORE_FETCH_FAILED',
+      );
+    }
+
+    // Warm up managed key asynchronously whenever a paid user opens the workspace/store.
+    void this.managedKeys.ensureManagedApiKeyForUser(localUserId, { unihubSid }).catch(() => undefined);
+
+    const d = res.data;
+    const availableCredits = formatUnitsToCredits(d.credits?.availableUnits);
+    const heldCredits = formatUnitsToCredits(d.credits?.heldUnits);
+    const walletMinor = Number(d.wallet?.availableMinor || 0);
+    const cards: any[] = Array.isArray(d.catalog?.cards) ? d.catalog.cards : [];
+
+    return {
+      account: d.account || null,
+      currency: d.currency || 'CNY',
+      versionId: d.catalog?.versionId || null,
+      availableCredits,
+      heldCredits,
+      availableUnits: d.credits?.availableUnits || '0',
+      walletMinor,
+      walletYuan: (walletMinor / 100).toFixed(2),
+      walletFrozen: Boolean(d.wallet?.frozenReason || Number(d.wallet?.arrearsMinor || 0) > 0),
+      creditPacks: cards.filter((c) => c.productType === 'credit_pack'),
+      memberships: cards.filter((c) => c.productType === 'membership'),
+      activeSubscriptions: Array.isArray(d.memberships) ? d.memberships.filter((m: any) => m.current) : [],
+      providers: Array.isArray(d.providers) && d.providers.length ? d.providers : ['wechat', 'alipay'],
+      orders: Array.isArray(d.orders) ? d.orders.slice(0, 20) : [],
+    };
+  }
+
+  async createTopup(
+    localUserId: string,
+    unihubSid: string | undefined,
+    input: { provider: 'wechat' | 'alipay'; amountYuan: number },
+  ) {
+    const amount = Number(input.amountYuan);
+    if (!Number.isFinite(amount) || amount < 1 || amount > 50_000) {
+      throw new UniHubBillingException('请输入 1 ~ 50,000 之间的有效充值金额', 400, 'INVALID_AMOUNT');
+    }
+    if (!['wechat', 'alipay'].includes(input.provider)) {
+      throw new UniHubBillingException('不支持的充值支付方式', 400, 'INVALID_PROVIDER');
+    }
+    const amountMinor = String(Math.round(amount * 100));
+    const res = await this.callDevice<any>('/api/device/topups', localUserId, unihubSid, {
+      method: 'POST',
+      body: {
+        provider: input.provider,
+        amountMinor,
+        idempotencyKey: randomUUID(),
+      },
+    });
+    if (!res.ok) {
+      const code = String(res.data?.error || '');
+      const messages: Record<string, string> = {
+        payment_channel_disabled: '该支付渠道暂未启用，请切换其他支付方式',
+        payment_provider_unconfigured: '当前环境尚未配置收款商户密钥',
+        recharge_forbidden: '当前企业成员无充值权限，请联系企业管理员充值',
+      };
+      throw new UniHubBillingException(
+        messages[code] || '创建充值订单失败，请稍后重试',
+        res.status || 400,
+        code.toUpperCase() || 'TOPUP_FAILED',
+        res.data,
+      );
+    }
+    return res.data;
+  }
+
+  async getTopupStatus(localUserId: string, unihubSid: string | undefined, topupId: string) {
+    const res = await this.callDevice<any>(
+      `/api/device/topups/${encodeURIComponent(topupId)}`,
+      localUserId,
+      unihubSid,
+    );
+    if (!res.ok) {
+      throw new UniHubBillingException('查询充值状态失败', res.status || 400, 'TOPUP_STATUS_FAILED');
+    }
+    return res.data;
+  }
+
+  async checkoutProduct(
+    localUserId: string,
+    unihubSid: string | undefined,
+    input: { versionId: string; tierId: string; quantity?: number; autoRenew?: boolean },
+  ) {
+    if (!input.versionId || !input.tierId) {
+      throw new UniHubBillingException('请选择有效的套餐或积分包', 400, 'INVALID_CHECKOUT');
+    }
+    const res = await this.callDevice<any>('/api/device/checkout', localUserId, unihubSid, {
+      method: 'POST',
+      body: {
+        versionId: input.versionId,
+        tierId: input.tierId,
+        quantity: Math.max(1, Math.floor(Number(input.quantity) || 1)),
+        autoRenew: Boolean(input.autoRenew),
+        idempotencyKey: randomUUID(),
+      },
+    });
+    if (!res.ok) {
+      const code = String(res.data?.error || '');
+      if (res.status === 402 || code === 'insufficient_funds') {
+        throw new UniHubBillingException(
+          '现金钱包余额不足，请先扫码充值至钱包后再购买套餐或积分包',
+          402,
+          'WALLET_INSUFFICIENT_FUNDS',
+          res.data,
+        );
+      }
+      const messages: Record<string, string> = {
+        offer_changed: '套餐价格或版本已更新，请刷新后重试',
+        membership_required: '该积分包仅限有效会员加购，请先开通会员或选择通用积分包',
+        purchase_forbidden: '当前企业成员无采购权限，请联系企业管理员购买',
+      };
+      throw new UniHubBillingException(
+        messages[code] || '购买失败，请稍后重试',
+        res.status || 400,
+        code.toUpperCase() || 'CHECKOUT_FAILED',
+        res.data,
+      );
+    }
+
+    // Ensure managed key is ready after purchase (e.g., when enterprise seat becomes active).
+    void this.managedKeys.ensureManagedApiKeyForUser(localUserId, { unihubSid }).catch(() => undefined);
+
+    const store = await this.getStoreSummary(localUserId, unihubSid).catch(() => null);
+    return { order: res.data, store };
+  }
+
+  async setSubscriptionAutoRenew(
+    localUserId: string,
+    unihubSid: string | undefined,
+    subscriptionId: string,
+    autoRenew: boolean,
+  ) {
+    const res = await this.callDevice<any>(
+      `/api/device/subscriptions/${encodeURIComponent(subscriptionId)}/auto-renew`,
+      localUserId,
+      unihubSid,
+      {
+        method: 'PUT',
+        body: { autoRenew: Boolean(autoRenew), idempotencyKey: randomUUID() },
+      },
+    );
+    if (!res.ok) {
+      throw new UniHubBillingException('更新自动续费设置失败', res.status || 400, 'AUTO_RENEW_FAILED');
+    }
+    return res.data;
+  }
+
+  async getActivity(localUserId: string, unihubSid?: string) {
+    const res = await this.callDevice<any>('/api/device/activity', localUserId, unihubSid);
+    if (!res.ok || !res.data) {
+      throw new UniHubBillingException('获取消费明细失败', res.status || 502, 'ACTIVITY_FETCH_FAILED');
+    }
+    const entries = Array.isArray(res.data.entries)
+      ? res.data.entries.slice(0, 50).map((item: any) => ({
+          id: item.id,
+          requestId: item.requestId,
+          status: item.status,
+          model: item.usage?.model || item.usage?.routeId || 'AI 模型调用',
+          operation: item.usage?.operation || 'chat',
+          authorizedCredits: formatUnitsToCredits(item.authorizedUnits),
+          settledCredits: formatUnitsToCredits(item.settledUnits),
+          createdAt: item.createdAt,
+          settledAt: item.settledAt,
+        }))
+      : [];
+    return {
+      summary: res.data.summary || null,
+      entries,
+    };
+  }
+}

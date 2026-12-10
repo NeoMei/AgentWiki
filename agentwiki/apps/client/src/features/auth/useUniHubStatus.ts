@@ -1,8 +1,9 @@
 import { useEffect, useState } from 'react';
 import api from '../../api/client';
 
-interface UniHubStatus {
+export interface UniHubStatus {
   enabled: boolean;
+  seamless?: boolean;
   bound?: boolean;
   consoleUrl?: string;
   defaultLogin?: boolean;

@@ -45,6 +45,6 @@ export class JwtStrategy extends PassportStrategy(Strategy, 'jwt') {
         payload.authVersion !== principal.authVersion) {
       throw new UnauthorizedException('Token version mismatch; please log in again');
     }
-    return principal;
+    return payload.unihubSid ? { ...principal, unihubSid: payload.unihubSid } : principal;
   }
 }

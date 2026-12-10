@@ -1,7 +1,8 @@
 import { AppLoginFlow } from './app-login-flow';
+import { SeamlessUniHubClient } from './seamless-unihub-client';
 import {
   BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, Header,
-  HttpCode, NotFoundException, Post, Query, Req, Res, ServiceUnavailableException, UnauthorizedException,
+  HttpCode, NotFoundException, Optional, Post, Query, Req, Res, ServiceUnavailableException, UnauthorizedException,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { IsBoolean, IsIn, IsOptional, IsString, Matches, MaxLength } from 'class-validator';
@@ -92,12 +93,28 @@ export class UniHubController {
     private readonly auth: AuthService,
     private readonly jwt: JwtService,
     private readonly nativeSessions: UniHubNativeSessionService,
-    private readonly appLogin?: AppLoginFlow,
+    @Optional() private readonly appLogin?: AppLoginFlow,
+    @Optional() private readonly seamless?: SeamlessUniHubClient,
   ) {}
 
   @Get('status')
   @Header('Cache-Control', 'no-store')
   async status(@Req() request: Request) {
+    if (this.seamless?.enabled) {
+      const credential = this.bearer(request);
+      const actor = await this.currentActor(credential);
+      const bound = actor
+        ? Boolean(await this.prisma.uniHubAppBinding.findUnique({
+            where: { namespace_localId: { namespace: this.seamless.namespace, localId: actor.userId } },
+          }))
+        : undefined;
+      return {
+        enabled: true,
+        seamless: true,
+        defaultLogin: true,
+        ...(actor ? { bound } : {}),
+      };
+    }
     if (this.appLogin?.client.enabled) return this.appLogin.status(request);
     if (!this.client.enabled || !this.client.hasPilotUsers) return { enabled: false };
     const enabled = { enabled: true, ...(this.client.defaultLogin ? { defaultLogin: true } : {}) };

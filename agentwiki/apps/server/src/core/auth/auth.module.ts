@@ -1,5 +1,8 @@
 import { AppLoginClient } from './unihub/app-login-client';
 import { AppLoginFlow } from './unihub/app-login-flow';
+import { SeamlessUniHubClient } from './unihub/seamless-unihub-client';
+import { SeamlessUniHubAuthService } from './unihub/seamless-unihub-auth.service';
+import { SeamlessUniHubController } from './unihub/seamless-unihub.controller';
 import { Module } from '@nestjs/common';
 import { PassportModule } from '@nestjs/passport';
 import { JwtModule } from '@nestjs/jwt';
@@ -38,8 +41,8 @@ import { UniHubNativeSessionService } from './unihub/unihub-native-session.servi
       },
     }),
   ],
-  providers: [AppLoginClient, AppLoginFlow, AuthService, JwtStrategy, ApiKeyStrategy, CombinedAuthGuard, HumanOnlyGuard, UniHubClient, UniHubSessionService, UniHubLifecycleService, UniHubNativeSessionService],
-  controllers: [AuthController, UniHubController],
-  exports: [AuthService, CombinedAuthGuard, HumanOnlyGuard, JwtModule],
+  providers: [AppLoginClient, AppLoginFlow, SeamlessUniHubClient, SeamlessUniHubAuthService, AuthService, JwtStrategy, ApiKeyStrategy, CombinedAuthGuard, HumanOnlyGuard, UniHubClient, UniHubSessionService, UniHubLifecycleService, UniHubNativeSessionService],
+  controllers: [AuthController, UniHubController, SeamlessUniHubController],
+  exports: [AuthService, CombinedAuthGuard, HumanOnlyGuard, JwtModule, SeamlessUniHubClient, SeamlessUniHubAuthService, UniHubSessionService],
 })
 export class AuthModule {}

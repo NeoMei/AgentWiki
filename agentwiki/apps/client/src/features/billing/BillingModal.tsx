@@ -1,0 +1,668 @@
+import React, { useEffect, useRef, useState } from 'react';
+import {
+  AlertCircle,
+  Building2,
+  CheckCircle2,
+  Crown,
+  Loader2,
+  QrCode,
+  Receipt,
+  RefreshCw,
+  Sparkles,
+  User,
+  Wallet,
+  X,
+  Zap,
+} from 'lucide-react';
+import api from '../../api/client';
+import { ModalDialog } from '../../components/ModalDialog';
+import { useLanguage } from '../../context/LanguageContext';
+import type { BillingModalTab, BillingStoreSummary } from './BillingContext';
+import { QrCodeSvg } from './qrCodeSvg';
+
+function formatMoney(minor: number, currency = 'CNY'): string {
+  const num = Number(minor || 0) / 100;
+  const symbol = currency === 'USD' ? '$' : '¥';
+  return `${symbol}${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)}`;
+}
+
+interface ActivityEntry {
+  id: string;
+  requestId: string;
+  status: string;
+  model: string;
+  operation: string;
+  authorizedCredits: number;
+  settledCredits: number;
+  createdAt: string;
+}
+
+export const BillingModal: React.FC<{
+  initialTab?: BillingModalTab;
+  hint?: string;
+  initialStore: BillingStoreSummary | null;
+  onClose: () => void;
+  onStoreUpdated: (store: BillingStoreSummary) => void;
+}> = ({ initialTab = 'plans', hint = '', initialStore, onClose, onStoreUpdated }) => {
+  const { language } = useLanguage();
+  const zh = language === 'zh-CN';
+
+  const [tab, setTab] = useState<BillingModalTab>(initialTab);
+  const [store, setStore] = useState<BillingStoreSummary | null>(initialStore);
+  const [loading, setLoading] = useState(!initialStore);
+  const [buyingTier, setBuyingTier] = useState('');
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+
+  // Top-up QR state
+  const [provider, setProvider] = useState<'wechat' | 'alipay'>('wechat');
+  const [amountYuan, setAmountYuan] = useState('39');
+  const [creatingQr, setCreatingQr] = useState(false);
+  const [activeTopup, setActiveTopup] = useState<any | null>(null);
+  const [pendingCard, setPendingCard] = useState<any | null>(null);
+
+  // Activity state
+  const [activity, setActivity] = useState<ActivityEntry[]>([]);
+  const [loadingActivity, setLoadingActivity] = useState(false);
+
+  const pollTimerRef = useRef<number | null>(null);
+
+  const loadStore = async (silent = false) => {
+    if (!silent) setLoading(true);
+    try {
+      const res = await api.get<BillingStoreSummary>('/billing/store');
+      setStore(res.data);
+      if (res.data.providers?.length && !res.data.providers.includes(provider)) {
+        const nextProvider = res.data.providers[0];
+        if (nextProvider === 'wechat' || nextProvider === 'alipay') setProvider(nextProvider);
+      }
+      onStoreUpdated(res.data);
+      return res.data;
+    } catch (err: any) {
+      if (!silent) {
+        setError(err?.response?.data?.message || (zh ? '加载账户计费信息失败' : 'Failed to load billing information'));
+      }
+      return null;
+    } finally {
+      if (!silent) setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    void loadStore(Boolean(initialStore));
+    return () => {
+      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'activity') return;
+    setLoadingActivity(true);
+    api
+      .get<{ entries?: ActivityEntry[] }>('/billing/activity')
+      .then((res) => setActivity(Array.isArray(res.data?.entries) ? res.data.entries : []))
+      .catch(() => {})
+      .finally(() => setLoadingActivity(false));
+  }, [tab]);
+
+  // Poll QR payment status every 3s while pending
+  useEffect(() => {
+    if (pollTimerRef.current) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
+    if (!activeTopup?.id || activeTopup.status !== 'pending') return;
+
+    pollTimerRef.current = window.setInterval(async () => {
+      try {
+        const res = await api.get(`/billing/topups/${encodeURIComponent(activeTopup.id)}`);
+        const next = res.data;
+        if (next && ['succeeded', 'paid', 'credited'].includes(next.status)) {
+          if (pollTimerRef.current) {
+            window.clearInterval(pollTimerRef.current);
+            pollTimerRef.current = null;
+          }
+          setActiveTopup(next);
+          setSuccessMsg(
+            zh
+              ? `充值 ${formatMoney(next.amountMinor, store?.currency)} 已实时到账！`
+              : `Top-up ${formatMoney(next.amountMinor, store?.currency)} credited!`,
+          );
+          await loadStore(true);
+        }
+      } catch {
+        // Ignore transient poll errors.
+      }
+    }, 3_000);
+
+    return () => {
+      if (pollTimerRef.current) window.clearInterval(pollTimerRef.current);
+    };
+  }, [activeTopup?.id, activeTopup?.status]);
+
+  const hasActiveMember = Boolean(store?.activeSubscriptions?.length);
+  const currency = store?.currency || 'CNY';
+
+  const getEffectivePriceMinor = (card: any): number => {
+    const rule = card?.rule || {};
+    if (hasActiveMember && rule.memberPriceMinor !== undefined && rule.memberPriceMinor !== null) {
+      return Number(rule.memberPriceMinor);
+    }
+    return Number(rule.priceMinor ?? card?.priceMinor ?? 0);
+  };
+
+  const handleBuyCard = async (card: any) => {
+    if (!store?.versionId || buyingTier) return;
+    setError('');
+    setSuccessMsg('');
+
+    const priceMinor = getEffectivePriceMinor(card);
+    const walletMinor = Number(store.walletMinor || 0);
+    const cardName = card.display?.name || card.name || card.tierId;
+
+    if (walletMinor < priceMinor) {
+      const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
+      setPendingCard(card);
+      setAmountYuan(String(shortfallYuan));
+      setActiveTopup(null);
+      setTab('topup');
+      setError(
+        zh
+          ? `当前钱包余额 ${formatMoney(walletMinor, currency)}，购买「${cardName}」还差 ¥${shortfallYuan}，请先扫码充值至钱包`
+          : `Wallet balance is ${formatMoney(walletMinor, currency)}. Top up ¥${shortfallYuan} first to purchase "${cardName}".`,
+      );
+      return;
+    }
+
+    setBuyingTier(card.tierId);
+    try {
+      const res = await api.post('/billing/checkout', {
+        versionId: store.versionId,
+        tierId: card.tierId,
+        quantity: 1,
+        autoRenew: false,
+      });
+      if (res.data?.store) {
+        setStore(res.data.store);
+        onStoreUpdated(res.data.store);
+      } else {
+        await loadStore(true);
+      }
+      setPendingCard(null);
+      setSuccessMsg(
+        zh
+          ? `已成功开通「${cardName}」，AI 积分额度已实时生效！`
+          : `Purchased "${cardName}" successfully. Credits are active immediately!`,
+      );
+      setTab('plans');
+    } catch (err: any) {
+      const code = err?.response?.data?.errorCode;
+      if (code === 'WALLET_INSUFFICIENT_FUNDS') {
+        const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
+        setPendingCard(card);
+        setAmountYuan(String(shortfallYuan));
+        setTab('topup');
+      }
+      setError(err?.response?.data?.message || (zh ? '购买失败，请稍后重试' : 'Purchase failed, please try again'));
+    } finally {
+      setBuyingTier('');
+    }
+  };
+
+  const handleCreateTopup = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (creatingQr) return;
+    const num = Number(amountYuan);
+    if (!Number.isFinite(num) || num < 1 || num > 50_000) {
+      setError(zh ? '请输入 1 ~ 50,000 元之间的有效充值金额' : 'Enter a valid top-up amount between 1 and 50,000');
+      return;
+    }
+    setCreatingQr(true);
+    setError('');
+    setSuccessMsg('');
+    try {
+      const res = await api.post('/billing/topups', {
+        provider,
+        amountYuan: num,
+      });
+      setActiveTopup(res.data);
+    } catch (err: any) {
+      setError(err?.response?.data?.message || (zh ? '创建充值二维码失败' : 'Failed to create top-up QR code'));
+    } finally {
+      setCreatingQr(false);
+    }
+  };
+
+  const qrUrl = activeTopup?.codeUrl || activeTopup?.qrCodeUrl || activeTopup?.payUrl || '';
+
+  return (
+    <ModalDialog
+      labelledBy="agentwiki-billing-modal-title"
+      onRequestClose={onClose}
+      className="w-full max-w-4xl rounded-2xl border border-gray-200 bg-white shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-gray-100 bg-gradient-to-r from-blue-50 via-white to-indigo-50 px-6 py-4">
+        <div className="flex items-center gap-3">
+          <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-600 text-white shadow-sm">
+            <Sparkles size={20} />
+          </div>
+          <div>
+            <h2 id="agentwiki-billing-modal-title" className="text-lg font-bold text-gray-900">
+              {zh ? '天枢 AI 套餐与积分中心' : 'AgentWiki Plans & Credits Center'}
+            </h2>
+            <p className="text-xs text-gray-500">
+              {store?.account ? (
+                <span className="inline-flex items-center gap-1">
+                  {store.account.kind === 'enterprise' ? <Building2 size={12} /> : <User size={12} />}
+                  {store.account.name} · {store.account.kind === 'enterprise' ? (zh ? '企业账户' : 'Enterprise') : (zh ? '个人账户' : 'Personal')}
+                </span>
+              ) : (
+                zh ? '站内实时充值与开通，AI 写作助手额度秒级生效' : 'Instant in-app top-up and activation for AI collaboration credits'
+              )}
+            </p>
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => void loadStore(false)}
+            disabled={loading}
+            title={zh ? '刷新余额' : 'Refresh balance'}
+            className="rounded-lg p-2 text-gray-500 hover:bg-gray-100 disabled:opacity-50"
+          >
+            <RefreshCw size={16} className={loading ? 'animate-spin' : ''} />
+          </button>
+          <button
+            type="button"
+            data-modal-autofocus
+            onClick={onClose}
+            aria-label={zh ? '关闭弹窗' : 'Close'}
+            className="rounded-lg p-2 text-gray-500 hover:bg-gray-100"
+          >
+            <X size={18} />
+          </button>
+        </div>
+      </div>
+
+      {/* Balance Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 border-b border-gray-100 bg-gray-50/70 px-6 py-3.5">
+        <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+          <div>
+            <p className="text-xs text-gray-500">{zh ? '可用 AI 积分' : 'Available Credits'}</p>
+            <p className="text-lg font-bold text-blue-600">
+              {store ? store.availableCredits.toLocaleString() : '—'}
+            </p>
+          </div>
+          <Zap size={20} className="text-blue-500" />
+        </div>
+        <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+          <div>
+            <p className="text-xs text-gray-500">{zh ? '现金钱包余额' : 'Wallet Balance'}</p>
+            <p className="text-lg font-bold text-gray-900">
+              {store ? formatMoney(store.walletMinor, currency) : '—'}
+            </p>
+          </div>
+          <Wallet size={20} className="text-emerald-600" />
+        </div>
+        <div className="flex items-center justify-between rounded-xl border border-gray-200 bg-white px-4 py-2.5">
+          <div>
+            <p className="text-xs text-gray-500">{zh ? '当前会员状态' : 'Membership'}</p>
+            <p className="text-sm font-semibold text-gray-900 truncate max-w-[160px]">
+              {hasActiveMember
+                ? store!.activeSubscriptions[0]?.name || (zh ? '专业版生效中' : 'Active Plan')
+                : zh ? '按量体验用户' : 'Free Tier'}
+            </p>
+          </div>
+          <Crown size={20} className={hasActiveMember ? 'text-amber-500' : 'text-gray-300'} />
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="flex gap-2 border-b border-gray-200 bg-white px-6 pt-3">
+        {([
+          { id: 'plans', icon: Crown, label: zh ? '会员与积分包' : 'Plans & Packs' },
+          { id: 'topup', icon: QrCode, label: zh ? '钱包扫码充值' : 'Wallet Top-up' },
+          { id: 'activity', icon: Receipt, label: zh ? '订单与积分明细' : 'Orders & Usage' },
+        ] as const).map((item) => {
+          const Icon = item.icon;
+          const active = tab === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => { setTab(item.id); setError(''); }}
+              className={`flex items-center gap-1.5 border-b-2 px-3 py-2 text-sm font-medium transition ${
+                active
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-800'
+              }`}
+            >
+              <Icon size={15} />
+              {item.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto px-6 py-5 space-y-4">
+        {hint ? (
+          <div className="flex items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{hint}</span>
+          </div>
+        ) : null}
+
+        {error ? (
+          <div role="alert" className="flex items-center gap-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+            <AlertCircle size={16} className="shrink-0" />
+            <span>{error}</span>
+          </div>
+        ) : null}
+
+        {successMsg ? (
+          <div role="status" className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">
+            <CheckCircle2 size={16} className="shrink-0" />
+            <span>{successMsg}</span>
+          </div>
+        ) : null}
+
+        {loading && !store ? (
+          <div className="flex items-center justify-center py-12 text-gray-500 gap-2">
+            <Loader2 size={20} className="animate-spin" />
+            <span>{zh ? '加载套餐与额度中…' : 'Loading plans & credits...'}</span>
+          </div>
+        ) : null}
+
+        {tab === 'plans' && store ? (
+          <div className="space-y-6">
+            {store.memberships.length > 0 ? (
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 mb-3">
+                  {zh ? '会员订阅（享每月自动发放积分与加量包专享折扣）' : 'Membership Subscriptions'}
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {store.memberships.map((card) => {
+                    const priceMinor = getEffectivePriceMinor(card);
+                    const totalCredits = Number(card.rule?.baseCredits || 0) + Number(card.rule?.bonusCredits || 0);
+                    const isYearly = card.rule?.billingCycle === 'yearly';
+                    return (
+                      <div key={card.tierId} className="flex flex-col justify-between rounded-xl border border-blue-200 bg-blue-50/30 p-4">
+                        <div>
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-bold text-gray-900">{card.display?.name || card.tierId}</span>
+                            <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700">
+                              {isYearly ? (zh ? '年付省更多' : 'Yearly') : (zh ? '月付灵活' : 'Monthly')}
+                            </span>
+                          </div>
+                          <p className="mt-1 text-xs text-gray-600">{card.display?.description}</p>
+                          <p className="mt-3 text-2xl font-extrabold text-gray-900">
+                            {formatMoney(priceMinor, currency)}
+                            <span className="text-xs font-normal text-gray-500">
+                              {isYearly ? (zh ? ' / 年' : ' / yr') : (zh ? ' / 月' : ' / mo')} · {zh ? `每月 ${totalCredits.toLocaleString()} 积分` : `${totalCredits.toLocaleString()} credits/mo`}
+                            </span>
+                          </p>
+                          {Array.isArray(card.display?.benefits) ? (
+                            <ul className="mt-3 space-y-1 text-xs text-gray-600">
+                              {card.display.benefits.map((b: string, idx: number) => (
+                                <li key={idx} className="flex items-start gap-1.5">
+                                  <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-blue-600" />
+                                  <span>{b}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(buyingTier)}
+                          onClick={() => void handleBuyCard(card)}
+                          className="mt-4 w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                        >
+                          {buyingTier === card.tierId
+                            ? (zh ? '开通中…' : 'Activating...')
+                            : (zh ? '立即开通' : 'Subscribe')}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+
+            {store.creditPacks.length > 0 ? (
+              <div>
+                <h3 className="text-sm font-semibold text-gray-900 mb-3">
+                  {zh ? '按量积分包（即买即用，先到期先扣）' : 'On-Demand Credit Packs'}
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  {store.creditPacks.map((card) => {
+                    const effectiveMinor = getEffectivePriceMinor(card);
+                    const standardMinor = Number(card.rule?.priceMinor ?? effectiveMinor);
+                    const hasMemberDiscount = card.rule?.memberPriceMinor !== undefined && card.rule?.memberPriceMinor !== null;
+                    return (
+                      <div key={card.tierId} className="flex flex-col justify-between rounded-xl border border-gray-200 bg-white p-4 hover:border-blue-300 transition">
+                        <div>
+                          <div className="font-semibold text-gray-900 text-sm">{card.display?.name || card.tierId}</div>
+                          <p className="mt-1 text-xs text-gray-500">{card.display?.description}</p>
+                          <div className="mt-3 flex items-baseline gap-2">
+                            <span className="text-xl font-bold text-gray-900">{formatMoney(effectiveMinor, currency)}</span>
+                            {hasActiveMember && effectiveMinor < standardMinor ? (
+                              <span className="text-xs text-gray-400 line-through">{formatMoney(standardMinor, currency)}</span>
+                            ) : null}
+                          </div>
+                          {!hasActiveMember && hasMemberDiscount ? (
+                            <p className="mt-0.5 text-[11px] text-amber-700">
+                              {zh
+                                ? `会员专享价 ${formatMoney(Number(card.rule.memberPriceMinor), currency)}`
+                                : `Member price ${formatMoney(Number(card.rule.memberPriceMinor), currency)}`}
+                            </p>
+                          ) : null}
+                          {Array.isArray(card.display?.benefits) ? (
+                            <ul className="mt-3 space-y-1 text-xs text-gray-600">
+                              {card.display.benefits.map((b: string, idx: number) => (
+                                <li key={idx} className="flex items-start gap-1.5">
+                                  <CheckCircle2 size={13} className="mt-0.5 shrink-0 text-emerald-600" />
+                                  <span>{b}</span>
+                                </li>
+                              ))}
+                            </ul>
+                          ) : null}
+                        </div>
+                        <button
+                          type="button"
+                          disabled={Boolean(buyingTier)}
+                          onClick={() => void handleBuyCard(card)}
+                          className="mt-4 w-full rounded-lg border border-blue-600 bg-white py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          {buyingTier === card.tierId
+                            ? (zh ? '购买中…' : 'Purchasing...')
+                            : (zh ? '购买积分包' : 'Buy Pack')}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {tab === 'topup' ? (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <form onSubmit={handleCreateTopup} className="space-y-4">
+              {pendingCard ? (
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
+                  {zh
+                    ? `充值到账后即可一键完成「${pendingCard.display?.name || pendingCard.tierId}」购买。`
+                    : `Once credited, you can immediately activate "${pendingCard.display?.name || pendingCard.tierId}".`}
+                </div>
+              ) : null}
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-2">
+                  {zh ? '选择支付方式' : 'Payment Method'}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['wechat', 'alipay'] as const).map((p) => (
+                    <button
+                      key={p}
+                      type="button"
+                      onClick={() => { setProvider(p); setActiveTopup(null); }}
+                      className={`rounded-xl border px-3 py-2.5 text-sm font-medium transition ${
+                        provider === p
+                          ? 'border-blue-600 bg-blue-50 text-blue-700'
+                          : 'border-gray-200 bg-white text-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      {p === 'wechat' ? (zh ? '微信支付' : 'WeChat Pay') : (zh ? '支付宝' : 'Alipay')}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-gray-700 mb-2">
+                  {zh ? '充值金额（元）' : 'Top-up Amount (CNY)'}
+                </label>
+                <div className="grid grid-cols-4 gap-2 mb-2">
+                  {['10', '39', '99', '199'].map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => { setAmountYuan(preset); setActiveTopup(null); }}
+                      className={`rounded-lg border py-1.5 text-xs font-medium ${
+                        amountYuan === preset
+                          ? 'border-blue-600 bg-blue-50 text-blue-700'
+                          : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+                      }`}
+                    >
+                      ¥{preset}
+                    </button>
+                  ))}
+                </div>
+                <input
+                  type="number"
+                  min={1}
+                  max={50000}
+                  step="1"
+                  value={amountYuan}
+                  onChange={(e) => { setAmountYuan(e.target.value); setActiveTopup(null); }}
+                  className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                />
+              </div>
+
+              <button
+                type="submit"
+                disabled={creatingQr}
+                className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {creatingQr
+                  ? (zh ? '生成付款码中…' : 'Generating QR Code...')
+                  : (zh ? `生成 ¥${amountYuan || 0} 扫码支付二维码` : `Generate ¥${amountYuan || 0} QR Code`)}
+              </button>
+            </form>
+
+            <div className="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-gray-50 p-6 text-center">
+              {activeTopup && qrUrl ? (
+                <div className="space-y-3">
+                  <div className="rounded-xl border border-gray-200 bg-white p-3 shadow-sm inline-block">
+                    <QrCodeSvg value={qrUrl} size={180} label={zh ? '扫码充值二维码' : 'Top-up QR Code'} />
+                  </div>
+                  <p className="text-sm font-medium text-gray-900">
+                    {provider === 'wechat'
+                      ? (zh ? '请使用微信扫一扫支付' : 'Scan with WeChat to pay')
+                      : (zh ? '请使用支付宝扫一扫支付' : 'Scan with Alipay to pay')}
+                  </p>
+                  <p className="text-xs text-gray-500">
+                    {['succeeded', 'paid', 'credited'].includes(activeTopup.status)
+                      ? (zh ? '支付已完成，钱包余额已更新' : 'Payment confirmed!')
+                      : (zh ? '正在自动检测支付状态（每 3 秒刷新）…' : 'Waiting for payment confirmation...')}
+                  </p>
+                  {pendingCard && ['succeeded', 'paid', 'credited'].includes(activeTopup.status) ? (
+                    <button
+                      type="button"
+                      onClick={() => void handleBuyCard(pendingCard)}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
+                    >
+                      {zh
+                        ? `立即完成购买「${pendingCard.display?.name || pendingCard.tierId}」`
+                        : `Complete purchase of "${pendingCard.display?.name || pendingCard.tierId}"`}
+                    </button>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="text-gray-400 space-y-2 py-8">
+                  <QrCode size={40} className="mx-auto opacity-60" />
+                  <p className="text-xs text-gray-500">
+                    {zh ? '选择金额后点击左侧按钮，即刻在当前窗口扫码支付' : 'Select an amount to generate an in-app payment QR code'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
+        ) : null}
+
+        {tab === 'activity' ? (
+          <div className="space-y-6">
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900 mb-2">
+                {zh ? '最近套餐与积分包订单' : 'Recent Orders'}
+              </h3>
+              {store?.orders?.length ? (
+                <div className="divide-y rounded-xl border border-gray-200 bg-white text-xs">
+                  {store.orders.map((ord: any) => (
+                    <div key={ord.id} className="flex items-center justify-between px-4 py-2.5">
+                      <div>
+                        <p className="font-medium text-gray-900">{ord.name || ord.orderNo}</p>
+                        <p className="text-gray-400">{ord.createdAt ? new Date(ord.createdAt).toLocaleString() : ''}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-semibold text-gray-900">{formatMoney(ord.paidMinor, currency)}</p>
+                        <p className="text-emerald-600">{ord.status}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed p-4 text-xs text-gray-500">
+                  {zh ? '暂无购买订单记录' : 'No purchase orders yet'}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <h3 className="text-sm font-semibold text-gray-900 mb-2">
+                {zh ? '最近 AI 模型积分消费明细' : 'Recent AI Credit Usage'}
+              </h3>
+              {loadingActivity ? (
+                <p className="text-xs text-gray-500">{zh ? '加载消费明细…' : 'Loading usage activity...'}</p>
+              ) : activity.length ? (
+                <div className="divide-y rounded-xl border border-gray-200 bg-white text-xs">
+                  {activity.map((item) => (
+                    <div key={item.id} className="flex items-center justify-between px-4 py-2.5">
+                      <div>
+                        <p className="font-medium text-gray-900">{item.model}</p>
+                        <p className="text-gray-400">{item.createdAt ? new Date(item.createdAt).toLocaleString() : ''}</p>
+                      </div>
+                      <div className="text-right">
+                        <p className="font-semibold text-blue-600">
+                          -{item.settledCredits || item.authorizedCredits} {zh ? '积分' : 'credits'}
+                        </p>
+                        <p className="text-gray-400">{item.status}</p>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <p className="rounded-xl border border-dashed p-4 text-xs text-gray-500">
+                  {zh ? '暂无 AI 积分消费记录' : 'No AI credit usage records yet'}
+                </p>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </div>
+    </ModalDialog>
+  );
+};

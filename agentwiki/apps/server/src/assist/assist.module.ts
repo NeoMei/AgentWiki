@@ -8,6 +8,7 @@ import { DatabaseModule } from '../database/database.module';
 import { AuthorizationModule } from '../core/authorization/authorization.module';
 import { SyncModule } from '../core/sync/sync.module';
 import { AuthModule } from '../core/auth/auth.module';
+import { UniHubBillingModule } from '../billing/unihub-billing.module';
 import { SecurityModule } from '../core/security/security.module';
 import { CollaborationModule } from '../core/collaboration/collaboration.module';
 import { AssistSessionService } from './assist-session.service';
@@ -22,7 +23,7 @@ import { OpencodeCliRunner } from './opencode.runner';
 import { OpencodeModelRouter } from './opencode.router';
 
 @Module({
-  imports: [DatabaseModule, AuthModule, AuthorizationModule, SyncModule, SecurityModule, CollaborationModule, ContentTreeModule, SearchCoreModule, KnowledgeGraphModule],
+  imports: [DatabaseModule, AuthModule, UniHubBillingModule, AuthorizationModule, SyncModule, SecurityModule, CollaborationModule, ContentTreeModule, SearchCoreModule, KnowledgeGraphModule],
   controllers: [AssistController, AssistSessionController],
   providers: [
     AssistService,
