@@ -170,4 +170,69 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     const qrImg = await screen.findByRole('img', { name: /扫码充值二维码|Top-up QR Code/i });
     expect(qrImg.tagName.toLowerCase()).toBe('svg');
   });
+
+  it('reuses the same checkout idempotencyKey when retrying after a transient 502 error', async () => {
+    const fundedStore = {
+      account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+      currency: 'CNY',
+      versionId: 'ver_1',
+      availableCredits: 100,
+      heldCredits: 0,
+      availableUnits: '100000000',
+      walletMinor: 10000,
+      walletYuan: '100.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'pack_1000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 990, packCredits: 1000 },
+          display: { name: '轻量体验包 · 1,000 积分', description: '90 天有效', benefits: ['1,000 积分'] },
+        },
+      ],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: fundedStore } as any);
+    const seenKeys: string[] = [];
+    let attempt = 0;
+    vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+      if (url === '/billing/checkout') {
+        attempt += 1;
+        seenKeys.push(body.idempotencyKey);
+        if (attempt === 1) {
+          const err: any = new Error('Gateway timeout');
+          err.response = { status: 502, data: { message: 'Temporary upstream timeout' } };
+          throw err;
+        }
+        return { data: { order: { id: 'ord_1' }, store: fundedStore } } as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={fundedStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    const buyBtn = screen.getByRole('button', { name: /购买积分包|Buy Pack/i });
+    fireEvent.click(buyBtn);
+    await screen.findByText('Temporary upstream timeout');
+
+    // Second click retries with the exact same idempotencyKey
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    await waitFor(() => {
+      expect(seenKeys).toHaveLength(2);
+    });
+    expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(seenKeys[1]).toBe(seenKeys[0]);
+  });
 });

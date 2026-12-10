@@ -2,6 +2,7 @@ import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
 import { hash } from 'bcryptjs';
 import { AuthService } from '../auth.service';
+import { CombinedAuthGuard } from '../combined-auth.guard';
 import { SeamlessUniHubAuthService } from './seamless-unihub-auth.service';
 import { SeamlessUniHubClient } from './seamless-unihub-client';
 import { UniHubClient } from './unihub-client';
@@ -28,6 +29,13 @@ function createInMemoryHarness() {
     async deleteIfValueMatches(key: string, expected: string) {
       if (redisMap.get(key) === expected) {
         redisMap.delete(key);
+        return true;
+      }
+      return false;
+    },
+    async setIfValueMatches(key: string, expected: string, nextValue: string) {
+      if (redisMap.get(key) === expected) {
+        redisMap.set(key, nextValue);
         return true;
       }
       return false;
@@ -77,6 +85,23 @@ function createInMemoryHarness() {
       },
     },
     uniHubAppBinding: {
+      findFirst: async ({ where, include }: any) => {
+        const namespaces: string[] = Array.isArray(where?.namespace?.in)
+          ? where.namespace.in
+          : where?.namespace
+            ? [where.namespace]
+            : [];
+        for (const b of bindings.values()) {
+          if (namespaces.length > 0 && !namespaces.includes(b.namespace)) continue;
+          if (where.localId && b.localId !== where.localId) continue;
+          if (where.centralId && b.centralId !== where.centralId) continue;
+          if (include?.user) {
+            return { ...b, user: users.get(b.localId) };
+          }
+          return b;
+        }
+        return null;
+      },
       findUnique: async ({ where, include }: any) => {
         let found: { namespace: string; localId: string; centralId: string } | null = null;
         if (where.namespace_localId) {
@@ -367,5 +392,109 @@ describe('SeamlessUniHubAuthService', () => {
     expect(finished.status).toBe('issued');
     expect(finished.user.id).toBe('legacy_u3');
     expect(bindings.get(`${client.namespace}:legacy_u3`)?.centralId).toBe('22222222-3333-4444-8555-666666666666');
+  });
+
+  it('recognizes legacy AppLoginClient bindings hashed with trailing slash origin or uppercase appId, and preserves unihubSid in CombinedAuthGuard', async () => {
+    const { client, jwt, auth, service, users, bindings } = createInMemoryHarness();
+    users.set('legacy_bound_1', {
+      id: 'legacy_bound_1',
+      email: 'bound@agentwiki.org',
+      name: 'Already Bound User',
+      type: 'human',
+      platformRole: 'user',
+      password: null,
+      authVersion: 0,
+      mustChangePassword: false,
+      deletedAt: null,
+      lockedAt: null,
+    });
+
+    const legacyNamespace = require('node:crypto')
+      .createHash('sha256')
+      .update(JSON.stringify([`${PUBLIC_ORIGIN}/`, APP_ID.toUpperCase()]))
+      .digest('hex');
+    bindings.set(`${legacyNamespace}:legacy_bound_1`, {
+      namespace: legacyNamespace,
+      localId: 'legacy_bound_1',
+      centralId: '77777777-6666-4555-8444-333333333333',
+    });
+
+    jest.spyOn(client, 'request').mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/api/device/native/login') {
+        return { ok: true, status: 200, data: { status: 'issued', accessToken: 'bearer-bound-user' } };
+      }
+      if (endpoint === '/api/device/session') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            user: { id: '77777777-6666-4555-8444-333333333333', name: 'Bound', email: 'bound@agentwiki.org', phone: '' },
+            accountId: 'acc-ent-9',
+            accessTier: 'paid',
+          },
+        };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    const res = await service.loginWithPassword({
+      identifierType: 'email',
+      identifier: 'bound@agentwiki.org',
+      password: 'CentralPassword99',
+    });
+    expect(res.status).toBe('issued');
+    expect((res as any).user.id).toBe('legacy_bound_1');
+    expect(users.size).toBe(1);
+
+    // CombinedAuthGuard attaches unihubSid to request.user
+    const guard = new CombinedAuthGuard(jwt, auth, { record: jest.fn() } as any);
+    const req: any = {
+      headers: { authorization: `Bearer ${(res as any).access_token}` },
+      url: '/api/billing/store',
+    };
+    const canActivate = await guard.canActivate({
+      switchToHttp: () => ({ getRequest: () => req }),
+    } as any);
+    expect(canActivate).toBe(true);
+    expect(req.user.userId).toBe('legacy_bound_1');
+    expect(req.user.unihubSid).toMatch(/^seamless\./);
+  });
+
+  it('does not resurrect a concurrently revoked seamless session when delayed upstream verify resolves', async () => {
+    const { client, sessions, redisMap } = createInMemoryHarness();
+    const opened = await sessions.openSeamlessSession({
+      localUserId: 'u_race',
+      centralUserId: 'c_race',
+      accountId: 'acc_race',
+      accessTier: 'paid',
+      accessToken: 'bearer-race',
+      expiresAtMs: Date.now() + 3600_000,
+    });
+
+    // Force session past the 5-minute verify interval
+    const sessionKey = `auth:unihub:seamless-session:${client.namespace}:${opened.sid}`;
+    const current = client.unsealJson<any>(redisMap.get(sessionKey))!;
+    redisMap.set(sessionKey, client.sealJson({ ...current, lastVerifiedAtMs: Date.now() - 10 * 60 * 1000 }));
+
+    jest.spyOn(client, 'request').mockImplementation(async (endpoint: string) => {
+      if (endpoint === '/api/device/session') {
+        // Simulate concurrent logout finishing while /api/device/session is in flight
+        await sessions.revoke(opened.sid, 'u_race');
+        return {
+          ok: true,
+          status: 200,
+          data: { user: { id: 'c_race' }, accountId: 'acc_race', accessTier: 'paid' },
+        };
+      }
+      if (endpoint === '/api/device/logout') {
+        return { ok: true, status: 204, data: null };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    const verified = await sessions.verify(opened.sid, 'u_race');
+    expect(verified).toBe(false);
+    expect(await sessions.readSeamlessSession(opened.sid, 'u_race')).toBeNull();
+    expect(await sessions.readActiveSeamlessSessionForUser('u_race')).toBeNull();
   });
 });

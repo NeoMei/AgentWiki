@@ -5,6 +5,7 @@ import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service
 import { RedisService } from '../database/redis.service';
 
 const MANAGED_KEY_TTL_SECONDS = 180 * 24 * 60 * 60; // 180 days sliding retention
+const TASK_BILLING_SESSION_TTL_SECONDS = 24 * 60 * 60; // 24 hours task-to-account binding
 const MODELS_CACHE_TTL_MS = 5 * 60 * 1000;
 const DEFAULT_UNIHUB_CHAT_MODELS = ['deepseek-flash', 'deepseek-v4-pro'];
 
@@ -18,6 +19,12 @@ export interface StoredManagedKeyRecord {
   updatedAt: string;
 }
 
+export interface TaskBillingSessionRecord {
+  localUserId: string;
+  unihubSid: string;
+  accountId: string | null;
+}
+
 export interface UniHubAssistProviderConfig {
   baseURL: string;
   apiKey: string;
@@ -26,8 +33,8 @@ export interface UniHubAssistProviderConfig {
 
 export interface UniHubAssistProviderResolver {
   readonly enabled: boolean;
-  resolveForUser(localUserId: string): Promise<UniHubAssistProviderConfig | null>;
-  invalidateKeyForUser(localUserId: string): Promise<void>;
+  resolveForUser(localUserId: string, taskId?: string): Promise<UniHubAssistProviderConfig | null>;
+  invalidateKeyForUser(localUserId: string, taskId?: string): Promise<void>;
 }
 
 export class UniHubBillingException extends HttpException {
@@ -73,9 +80,49 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
     return `billing:unihub:latest-key:${this.client.namespace}:${localUserId}`;
   }
 
+  private taskSessionKey(taskId: string): string {
+    return `billing:unihub:task-session:${this.client.namespace}:${taskId}`;
+  }
+
+  async bindTaskBillingSession(
+    taskId: string,
+    localUserId: string,
+    unihubSid?: string,
+  ): Promise<void> {
+    if (!this.client.enabled || !taskId || !localUserId || !unihubSid) return;
+    const session = await this.sessions.readSeamlessSession(unihubSid, localUserId);
+    if (!session) return;
+    const record: TaskBillingSessionRecord = {
+      localUserId,
+      unihubSid,
+      accountId: session.accountId ?? null,
+    };
+    await this.redis.setStrict(
+      this.taskSessionKey(taskId),
+      this.client.sealJson(record),
+      TASK_BILLING_SESSION_TTL_SECONDS,
+    );
+    void this.ensureManagedApiKeyForUser(localUserId, {
+      unihubSid,
+      accountId: session.accountId ?? null,
+      strictAccount: true,
+    }).catch(() => undefined);
+  }
+
+  private async readTaskBillingSession(
+    taskId: string | undefined,
+    localUserId: string,
+  ): Promise<TaskBillingSessionRecord | null> {
+    if (!taskId) return null;
+    const raw = await this.redis.getStrict(this.taskSessionKey(taskId));
+    const record = this.client.unsealJson<TaskBillingSessionRecord>(raw);
+    if (!record || record.localUserId !== localUserId || !record.unihubSid) return null;
+    return record;
+  }
+
   async ensureManagedApiKeyForUser(
     localUserId: string,
-    options: { unihubSid?: string; forceRotate?: boolean } = {},
+    options: { unihubSid?: string; accountId?: string | null; strictAccount?: boolean; forceRotate?: boolean } = {},
   ): Promise<string> {
     if (!this.client.enabled) {
       throw new UniHubBillingException('UniHub 无感计费未开启', 404, 'BILLING_DISABLED');
@@ -83,17 +130,35 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
 
     const activeSession = options.unihubSid
       ? await this.sessions.readSeamlessSession(options.unihubSid, localUserId)
-      : (await this.sessions.readActiveSeamlessSessionForUser(localUserId))?.session ?? null;
+      : options.strictAccount
+        ? null
+        : (await this.sessions.readActiveSeamlessSessionForUser(localUserId))?.session ?? null;
 
-    const accountScope = activeSession?.accountId || 'default';
+    if (
+      options.strictAccount
+      && options.accountId
+      && activeSession?.accountId
+      && activeSession.accountId !== options.accountId
+    ) {
+      throw new UniHubBillingException('登录账户已变更，请重新发起任务', 401, 'AUTH_REQUIRED');
+    }
+
+    const resolvedAccountId = options.accountId !== undefined
+      ? options.accountId
+      : (activeSession?.accountId ?? null);
+    const accountScope = resolvedAccountId || 'default';
     const primaryRedisKey = this.scopedKey(accountScope, localUserId);
     const latestRedisKey = this.latestKeyPointer(localUserId);
 
     if (!options.forceRotate) {
       const existingRaw = await this.redis.getStrict(primaryRedisKey)
-        ?? (!activeSession ? await this.redis.getStrict(latestRedisKey) : null);
+        ?? (!options.strictAccount && !activeSession ? await this.redis.getStrict(latestRedisKey) : null);
       const existing = this.client.unsealJson<StoredManagedKeyRecord>(existingRaw);
-      if (existing?.plaintextKey && existing.plaintextKey.startsWith('uh_live_')) {
+      if (
+        existing?.plaintextKey
+        && existing.plaintextKey.startsWith('uh_live_')
+        && (!options.strictAccount || !resolvedAccountId || !existing.accountId || existing.accountId === resolvedAccountId)
+      ) {
         return existing.plaintextKey;
       }
     }
@@ -170,17 +235,29 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
     }
   }
 
-  async invalidateKeyForUser(localUserId: string): Promise<void> {
+  async invalidateKeyForUser(localUserId: string, taskId?: string): Promise<void> {
     if (!this.client.enabled) return;
+    const pinned = await this.readTaskBillingSession(taskId, localUserId);
+    if (pinned) {
+      const accountScope = pinned.accountId || 'default';
+      await this.redis.deleteStrict(this.scopedKey(accountScope, localUserId)).catch(() => undefined);
+      return;
+    }
     const active = await this.sessions.readActiveSeamlessSessionForUser(localUserId);
     const accountScope = active?.session.accountId || 'default';
     await this.redis.deleteStrict(this.scopedKey(accountScope, localUserId)).catch(() => undefined);
     await this.redis.deleteStrict(this.latestKeyPointer(localUserId)).catch(() => undefined);
   }
 
-  async resolveForUser(localUserId: string): Promise<UniHubAssistProviderConfig | null> {
+  async resolveForUser(localUserId: string, taskId?: string): Promise<UniHubAssistProviderConfig | null> {
     if (!this.client.enabled) return null;
-    const apiKey = await this.ensureManagedApiKeyForUser(localUserId);
+    const pinned = await this.readTaskBillingSession(taskId, localUserId);
+    const apiKey = await this.ensureManagedApiKeyForUser(
+      localUserId,
+      pinned
+        ? { unihubSid: pinned.unihubSid, accountId: pinned.accountId, strictAccount: true }
+        : {},
+    );
     const baseURL = await this.client.resolveGatewayBaseUrl();
     const models = await this.discoverChatModels(baseURL, apiKey);
     return { baseURL, apiKey, models };

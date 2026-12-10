@@ -1,4 +1,4 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
 import { Transform } from 'class-transformer';
 import { IsObject, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
@@ -7,6 +7,7 @@ import { HumanOnlyGuard } from '../core/auth/human-only.guard';
 import { AuthorizationService } from '../core/authorization/authorization.service';
 import { AssistService } from './assist.service';
 import { AssistQueue } from './assist.queue';
+import { UniHubManagedKeyService } from '../billing/unihub-managed-key.service';
 
 const PreserveRawInput = () => Transform(({ obj, key }) => obj[key], { toClassOnly: true });
 
@@ -41,6 +42,7 @@ export class AssistController {
     private readonly assist: AssistService,
     private readonly queue: AssistQueue,
     private readonly authorization: AuthorizationService,
+    @Optional() private readonly managedKeys?: UniHubManagedKeyService,
   ) {}
 
   @Post('tasks')
@@ -57,6 +59,9 @@ export class AssistController {
       snapshot: body.snapshot,
       userId,
     });
+    await this.managedKeys
+      ?.bindTaskBillingSession(task.id, userId, (req.user as { unihubSid?: string })?.unihubSid)
+      ?.catch(() => undefined);
     this.queue.enqueue();
     return task;
   }

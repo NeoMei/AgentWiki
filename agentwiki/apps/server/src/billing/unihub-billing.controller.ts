@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, HttpCode, Param, Post, Put, UseGuards } from '@nestjs/common';
-import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Max, MaxLength, Min, MinLength } from 'class-validator';
+import { IsBoolean, IsIn, IsNumber, IsOptional, IsString, Matches, Max, MaxLength, Min, MinLength } from 'class-validator';
 import { CombinedAuthGuard } from '../core/auth/combined-auth.guard';
 import { CurrentPrincipal } from '../core/auth/current-principal.decorator';
 import { HumanOnlyGuard } from '../core/auth/human-only.guard';
@@ -35,6 +35,11 @@ class CheckoutProductDto {
   @IsOptional()
   @IsBoolean()
   autoRenew?: boolean;
+
+  @IsOptional()
+  @IsString()
+  @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
+  idempotencyKey?: string;
 }
 
 class AutoRenewDto {

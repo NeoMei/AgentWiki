@@ -66,7 +66,7 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
     if (this.unihubResolver?.enabled && task.requestedByUserId) {
       try {
         unihubProvider = await this.withinDeadline(
-          () => this.unihubResolver!.resolveForUser(task.requestedByUserId!),
+          () => this.unihubResolver!.resolveForUser(task.requestedByUserId!, task.taskId),
           deadline,
         );
       } catch (error: any) {
@@ -120,7 +120,9 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
     let action: AgentAutoAction | undefined;
     const actions = autoActions(task);
 
-    for (const candidate of selected) {
+    let keyRotated = false;
+    for (let candidateIndex = 0; candidateIndex < selected.length; candidateIndex += 1) {
+      const candidate = selected[candidateIndex];
       if (task.signal?.aborted) throw this.routingError('cancelled', attempts, totalUsage, totalCost, candidate);
       if (task.isActive) {
         let active: boolean;
@@ -244,16 +246,22 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
           cost: failureCost,
         });
 
-        if (unihubProvider && code === 'auth_failed' && task.requestedByUserId && this.unihubResolver) {
-          await this.unihubResolver.invalidateKeyForUser(task.requestedByUserId).catch(() => undefined);
+        if (unihubProvider && code === 'auth_failed' && !keyRotated && task.requestedByUserId && this.unihubResolver) {
+          keyRotated = true;
+          await this.unihubResolver.invalidateKeyForUser(task.requestedByUserId, task.taskId).catch(() => undefined);
           try {
-            unihubProvider = await this.withinDeadline(
-              () => this.unihubResolver!.resolveForUser(task.requestedByUserId!),
+            const refreshed = await this.withinDeadline(
+              () => this.unihubResolver!.resolveForUser(task.requestedByUserId!, task.taskId),
               deadline,
             );
+            if (!refreshed) {
+              throw this.routingError('auth_failed', attempts, totalUsage, totalCost, candidate);
+            }
+            unihubProvider = refreshed;
           } catch {
             throw this.routingError('auth_failed', attempts, totalUsage, totalCost, candidate);
           }
+          candidateIndex -= 1;
           continue;
         }
 

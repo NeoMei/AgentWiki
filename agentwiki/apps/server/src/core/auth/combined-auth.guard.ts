@@ -31,8 +31,11 @@ export class CombinedAuthGuard {
         } else if (payload.authVersion !== undefined && principal.authVersion !== undefined && payload.authVersion !== principal.authVersion) {
           jwtError = 'Token version mismatch; please log in again';
         } else {
-          this.assertPasswordChanged(request, principal);
-          request.user = principal;
+          const authenticatedPrincipal = typeof payload.unihubSid === 'string' && payload.unihubSid
+            ? { ...principal, unihubSid: payload.unihubSid }
+            : principal;
+          this.assertPasswordChanged(request, authenticatedPrincipal);
+          request.user = authenticatedPrincipal;
           return true;
         }
       } catch (err: any) {

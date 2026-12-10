@@ -66,6 +66,22 @@ export const BillingModal: React.FC<{
   const [loadingActivity, setLoadingActivity] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
+  const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
+
+  const getOrCreateCheckoutKey = (versionId: string, tierId: string): string => {
+    const existing = checkoutIntentRef.current;
+    if (existing && existing.versionId === versionId && existing.tierId === tierId) {
+      return existing.key;
+    }
+    const generated = typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+      ? crypto.randomUUID()
+      : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (ch) => {
+          const r = (Math.random() * 16) | 0;
+          return (ch === 'x' ? r : (r & 0x3) | 0x8).toString(16);
+        });
+    checkoutIntentRef.current = { versionId, tierId, key: generated };
+    return generated;
+  };
 
   const loadStore = async (silent = false) => {
     if (!silent) setLoading(true);
@@ -175,13 +191,16 @@ export const BillingModal: React.FC<{
     }
 
     setBuyingTier(card.tierId);
+    const idempotencyKey = getOrCreateCheckoutKey(store.versionId, card.tierId);
     try {
       const res = await api.post('/billing/checkout', {
         versionId: store.versionId,
         tierId: card.tierId,
         quantity: 1,
         autoRenew: false,
+        idempotencyKey,
       });
+      checkoutIntentRef.current = null;
       if (res.data?.store) {
         setStore(res.data.store);
         onStoreUpdated(res.data.store);
@@ -196,6 +215,10 @@ export const BillingModal: React.FC<{
       );
       setTab('plans');
     } catch (err: any) {
+      const status = Number(err?.response?.status || 0);
+      if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
+        checkoutIntentRef.current = null;
+      }
       const code = err?.response?.data?.errorCode;
       if (code === 'WALLET_INSUFFICIENT_FUNDS') {
         const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));

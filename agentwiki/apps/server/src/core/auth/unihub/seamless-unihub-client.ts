@@ -18,24 +18,28 @@ export class SeamlessUniHubClient {
   readonly publicOrigin: string;
   readonly appId: string;
   readonly namespace: string;
+  readonly allNamespaces: string[];
   private readonly configuredGatewayUrl: string;
   private readonly encryptionKey: Buffer;
   private gatewayCache: { baseUrl: string; expiresAt: number } | null = null;
 
   constructor(config: ConfigService) {
     this.enabled = config.get<string>('UNIHUB_SEAMLESS_ENABLED') === 'true';
+    const rawPublicConfig = config.get<string>('UNIHUB_PUBLIC_ORIGIN') ?? '';
+    const rawAppOriginConfig = config.get<string>('UNIHUB_APP_ORIGIN') ?? '';
+    const rawAppIdConfig = config.get<string>('UNIHUB_APP_ID') ?? '';
     const rawInternal = (
       config.get<string>('UNIHUB_INTERNAL_URL')
-      || config.get<string>('UNIHUB_PUBLIC_ORIGIN')
-      || config.get<string>('UNIHUB_APP_ORIGIN')
+      || rawPublicConfig
+      || rawAppOriginConfig
       || 'http://127.0.0.1:14000'
     ).trim();
     const rawPublic = (
-      config.get<string>('UNIHUB_PUBLIC_ORIGIN')
-      || config.get<string>('UNIHUB_APP_ORIGIN')
+      rawPublicConfig
+      || rawAppOriginConfig
       || rawInternal
     ).trim();
-    this.appId = (config.get<string>('UNIHUB_APP_ID') || '').trim().toLowerCase();
+    this.appId = rawAppIdConfig.trim().toLowerCase();
     this.configuredGatewayUrl = (config.get<string>('UNIHUB_GATEWAY_URL') || '').trim().replace(/\/+$/, '');
 
     let normalizedInternal = rawInternal.replace(/\/+$/, '');
@@ -60,10 +64,40 @@ export class SeamlessUniHubClient {
 
     this.internalUrl = normalizedInternal;
     this.publicOrigin = normalizedPublic;
-    // Match AppLoginClient's exact namespace derivation so existing UniHubAppBinding rows remain valid.
+    // Canonical namespace plus legacy AppLoginClient origin/casing variants so existing UniHubAppBinding rows remain valid.
     this.namespace = createHash('sha256')
       .update(JSON.stringify([this.publicOrigin, this.appId]))
       .digest('hex');
+
+    const originVariants = Array.from(
+      new Set([
+        this.publicOrigin,
+        `${this.publicOrigin}/`,
+        rawPublicConfig,
+        rawPublicConfig.trim(),
+        rawAppOriginConfig,
+        rawAppOriginConfig.trim(),
+      ].filter(Boolean)),
+    );
+    const appIdVariants = Array.from(
+      new Set([
+        this.appId,
+        this.appId.toUpperCase(),
+        rawAppIdConfig,
+        rawAppIdConfig.trim(),
+      ].filter(Boolean)),
+    );
+    const namespaces = new Set<string>([this.namespace]);
+    for (const originVariant of originVariants) {
+      for (const appIdVariant of appIdVariants) {
+        namespaces.add(
+          createHash('sha256')
+            .update(JSON.stringify([originVariant, appIdVariant]))
+            .digest('hex'),
+        );
+      }
+    }
+    this.allNamespaces = Array.from(namespaces);
 
     const keySeed = (
       config.get<string>('UNIHUB_MANAGED_KEY_SECRET')

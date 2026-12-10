@@ -492,8 +492,8 @@ export class SeamlessUniHubAuthService {
       select: { id: true, email: true, password: true, authVersion: true },
     });
     if (!user?.password) return null;
-    const existingBinding = await this.prisma.uniHubAppBinding.findUnique({
-      where: { namespace_localId: { namespace: this.client.namespace, localId: user.id } },
+    const existingBinding = await this.prisma.uniHubAppBinding.findFirst({
+      where: { namespace: { in: this.client.allNamespaces }, localId: user.id },
     });
     if (existingBinding) return null;
     const matches = await this.auth.validatePassword(password, user.password);
@@ -535,9 +535,9 @@ export class SeamlessUniHubAuthService {
     const accountId = sessRes.data.accountId ?? null;
     const accessTier = sessRes.data.accessTier || 'paid';
 
-    // 1. Check existing centralId -> localId binding
-    const existingCentralBinding = await this.prisma.uniHubAppBinding.findUnique({
-      where: { namespace_centralId: { namespace: this.client.namespace, centralId: centralUser.id } },
+    // 1. Check existing centralId -> localId binding across canonical + legacy AppLoginClient namespaces
+    const existingCentralBinding = await this.prisma.uniHubAppBinding.findFirst({
+      where: { namespace: { in: this.client.allNamespaces }, centralId: centralUser.id },
     });
     if (existingCentralBinding) {
       const localUser = await this.prisma.user.findUnique({
@@ -588,8 +588,8 @@ export class SeamlessUniHubAuthService {
         if (existingEmailUser.type !== 'human' || existingEmailUser.deletedAt || existingEmailUser.lockedAt) {
           throw new ForbiddenException('该邮箱关联的天枢账号不可用');
         }
-        const otherBinding = await this.prisma.uniHubAppBinding.findUnique({
-          where: { namespace_localId: { namespace: this.client.namespace, localId: existingEmailUser.id } },
+        const otherBinding = await this.prisma.uniHubAppBinding.findFirst({
+          where: { namespace: { in: this.client.allNamespaces }, localId: existingEmailUser.id },
         });
         if (otherBinding && otherBinding.centralId !== centralUser.id) {
           throw new ConflictException('该天枢账号已绑定其他统一账号');
@@ -645,8 +645,8 @@ export class SeamlessUniHubAuthService {
     let createdUser;
     try {
       createdUser = await this.prisma.$transaction(async (tx) => {
-        const racedBinding = await tx.uniHubAppBinding.findUnique({
-          where: { namespace_centralId: { namespace: this.client.namespace, centralId: centralUser.id } },
+        const racedBinding = await tx.uniHubAppBinding.findFirst({
+          where: { namespace: { in: this.client.allNamespaces }, centralId: centralUser.id },
           include: { user: true },
         });
         if (racedBinding) return racedBinding.user;
@@ -666,8 +666,8 @@ export class SeamlessUniHubAuthService {
       });
     } catch (error: any) {
       if (error?.code === 'P2002') {
-        const rebound = await this.prisma.uniHubAppBinding.findUnique({
-          where: { namespace_centralId: { namespace: this.client.namespace, centralId: centralUser.id } },
+        const rebound = await this.prisma.uniHubAppBinding.findFirst({
+          where: { namespace: { in: this.client.allNamespaces }, centralId: centralUser.id },
           include: { user: true },
         });
         if (rebound?.user) {
@@ -694,8 +694,8 @@ export class SeamlessUniHubAuthService {
 
   private async bindUserAtomically(localId: string, centralId: string) {
     await this.prisma.$transaction(async (tx) => {
-      const existingByLocal = await tx.uniHubAppBinding.findUnique({
-        where: { namespace_localId: { namespace: this.client.namespace, localId } },
+      const existingByLocal = await tx.uniHubAppBinding.findFirst({
+        where: { namespace: { in: this.client.allNamespaces }, localId },
       });
       if (existingByLocal) {
         if (existingByLocal.centralId !== centralId) {
@@ -703,11 +703,14 @@ export class SeamlessUniHubAuthService {
         }
         return;
       }
-      const existingByCentral = await tx.uniHubAppBinding.findUnique({
-        where: { namespace_centralId: { namespace: this.client.namespace, centralId } },
+      const existingByCentral = await tx.uniHubAppBinding.findFirst({
+        where: { namespace: { in: this.client.allNamespaces }, centralId },
       });
-      if (existingByCentral && existingByCentral.localId !== localId) {
-        throw new ConflictException('该统一账号已关联其他天枢账号');
+      if (existingByCentral) {
+        if (existingByCentral.localId !== localId) {
+          throw new ConflictException('该统一账号已关联其他天枢账号');
+        }
+        return;
       }
       await tx.uniHubAppBinding.create({
         data: { namespace: this.client.namespace, localId, centralId },

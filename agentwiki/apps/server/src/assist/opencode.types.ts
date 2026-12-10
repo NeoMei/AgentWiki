@@ -17,6 +17,7 @@ export type AgentAutoAction = 'answer' | 'update' | 'create';
 export interface AgentAutoActions { update: boolean; create: boolean }
 
 export interface AssistInput {
+  taskId?: string;
   intent: string;
   requestedByUserId?: string | null;
   mode?: AgentTurnMode;

@@ -165,8 +165,12 @@ export class UniHubSessionService {
   async verify(sid: string, userId: string): Promise<boolean> {
     if (sid.startsWith('seamless.')) {
       if (!this.seamless?.enabled || !this.redis) return false;
-      const record = await this.readSeamlessSession(sid, userId);
-      if (!record) return false;
+      const sessionKey = this.seamlessSessionKey(sid);
+      const raw = await this.redis.getStrict(sessionKey);
+      const record = this.seamless.unsealJson<SeamlessSessionRecord>(raw);
+      if (!record || record.localUserId !== userId || record.expiresAtMs <= Date.now() || !record.accessToken) {
+        return false;
+      }
       if (Date.now() - record.lastVerifiedAtMs >= SEAMLESS_VERIFY_INTERVAL_MS) {
         try {
           const check = await this.seamless.request<{
@@ -193,11 +197,20 @@ export class UniHubSessionService {
               lastVerifiedAtMs: Date.now(),
             };
             const ttlSeconds = Math.max(60, Math.floor((updated.expiresAtMs - Date.now()) / 1000));
-            await this.redis.setStrict(this.seamlessSessionKey(sid), this.seamless.sealJson(updated), ttlSeconds);
-            await this.redis.setStrict(this.seamlessActiveKey(userId), sid, ttlSeconds);
+            const applied = await this.redis.setIfValueMatches(
+              sessionKey,
+              raw!,
+              this.seamless.sealJson(updated),
+              ttlSeconds,
+            );
+            if (!applied) {
+              return (await this.readSeamlessSession(sid, userId)) !== null;
+            }
+            await this.redis.setIfValueMatches(this.seamlessActiveKey(userId), sid, sid, ttlSeconds);
           }
         } catch {
-          // Keep unexpired session usable during transient upstream network blips.
+          // Keep unexpired session usable during transient upstream network blips, unless concurrently revoked.
+          return (await this.readSeamlessSession(sid, userId)) !== null;
         }
       }
       return true;

@@ -20,6 +20,13 @@ if redis.call('GET', KEYS[1]) == ARGV[1] then
 end
 return 0
 `;
+const SET_IF_VALUE_MATCHES_SCRIPT = `
+if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
+  return 1
+end
+return 0
+`;
 const MODEL_HEALTH_TRANSITION_SCRIPT = `
 local incoming_at = tonumber(ARGV[1])
 local kind = ARGV[2]
@@ -189,6 +196,23 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
       expectedValue,
     );
     return deleted === 1;
+  }
+
+  async setIfValueMatches(
+    key: string,
+    expectedValue: string,
+    nextValue: string,
+    ttlSeconds: number,
+  ): Promise<boolean> {
+    const updated = await this.getClient().eval(
+      SET_IF_VALUE_MATCHES_SCRIPT,
+      1,
+      key,
+      expectedValue,
+      nextValue,
+      ttlSeconds,
+    );
+    return updated === 1;
   }
 
   async del(key: string): Promise<void> {

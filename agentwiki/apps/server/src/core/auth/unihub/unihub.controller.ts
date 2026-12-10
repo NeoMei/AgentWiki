@@ -104,8 +104,8 @@ export class UniHubController {
       const credential = this.bearer(request);
       const actor = await this.currentActor(credential);
       const bound = actor
-        ? Boolean(await this.prisma.uniHubAppBinding.findUnique({
-            where: { namespace_localId: { namespace: this.seamless.namespace, localId: actor.userId } },
+        ? Boolean(await this.prisma.uniHubAppBinding.findFirst({
+            where: { namespace: { in: this.seamless.allNamespaces }, localId: actor.userId },
           }))
         : undefined;
       return {

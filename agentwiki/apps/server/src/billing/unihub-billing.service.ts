@@ -154,7 +154,7 @@ export class UniHubBillingService implements OnModuleInit {
   async checkoutProduct(
     localUserId: string,
     unihubSid: string | undefined,
-    input: { versionId: string; tierId: string; quantity?: number; autoRenew?: boolean },
+    input: { versionId: string; tierId: string; quantity?: number; autoRenew?: boolean; idempotencyKey?: string },
   ) {
     if (!input.versionId || !input.tierId) {
       throw new UniHubBillingException('请选择有效的套餐或积分包', 400, 'INVALID_CHECKOUT');
@@ -166,7 +166,7 @@ export class UniHubBillingService implements OnModuleInit {
         tierId: input.tierId,
         quantity: Math.max(1, Math.floor(Number(input.quantity) || 1)),
         autoRenew: Boolean(input.autoRenew),
-        idempotencyKey: randomUUID(),
+        idempotencyKey: input.idempotencyKey || randomUUID(),
       },
     });
     if (!res.ok) {

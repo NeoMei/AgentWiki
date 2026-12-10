@@ -31,6 +31,13 @@ function createBillingHarness() {
       }
       return false;
     },
+    async setIfValueMatches(key: string, expected: string, nextValue: string) {
+      if (redisMap.get(key) === expected) {
+        redisMap.set(key, nextValue);
+        return true;
+      }
+      return false;
+    },
   } as any;
 
   const config = new ConfigService({
@@ -234,10 +241,10 @@ describe('UniHubManagedKeyService & UniHubBillingService & OpencodeModelRouter i
     router.onModuleInit();
 
     await expect(
-      router.run({ intent: 'Polish intro', requestedByUserId: 'user_99', pageSnapshot: { title: 'T', content: 'C' }, mode: 'question' }),
+      router.run({ taskId: 'task_99', intent: 'Polish intro', requestedByUserId: 'user_99', pageSnapshot: { title: 'T', content: 'C' }, mode: 'question' }),
     ).rejects.toThrow('OpenCode routing failed: insufficient_credits');
 
-    expect(resolver.resolveForUser).toHaveBeenCalledWith('user_99');
+    expect(resolver.resolveForUser).toHaveBeenCalledWith('user_99', 'task_99');
     expect(mockRunner.runModel).toHaveBeenCalledWith(
       'rewrite page',
       'unihub/deepseek-flash',
@@ -246,5 +253,127 @@ describe('UniHubManagedKeyService & UniHubBillingService & OpencodeModelRouter i
       expect.objectContaining({ unihubProvider }),
     );
     expect(health.recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('pins concurrent tasks to their submitting billing account and retries the current model once after auth_failed key rotation', async () => {
+    const { client, sessions, managedKeys, billing } = createBillingHarness();
+    const personalSession = await sessions.openSeamlessSession({
+      localUserId: 'user_multi',
+      centralUserId: 'central_multi',
+      accountId: 'acc_personal',
+      accessTier: 'paid',
+      accessToken: 'bearer-personal',
+      expiresAtMs: Date.now() + 3600_000,
+    });
+    const enterpriseSession = await sessions.openSeamlessSession({
+      localUserId: 'user_multi',
+      centralUserId: 'central_multi',
+      accountId: 'acc_enterprise',
+      accessTier: 'paid',
+      accessToken: 'bearer-enterprise',
+      expiresAtMs: Date.now() + 3600_000,
+    });
+
+    const checkoutIdempotencyKeys: string[] = [];
+    jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, opts?: any) => {
+      if (endpoint === '/api/device/keys') {
+        const acct = opts?.bearer === 'bearer-personal' ? 'acc_personal' : 'acc_enterprise';
+        return {
+          ok: true,
+          status: 201,
+          data: {
+            plaintextKey: `uh_live_${acct}_key`,
+            key: { id: `id_${acct}`, keyPrefix: 'uh_live_acct', accountId: acct },
+          },
+        };
+      }
+      if (endpoint === '/api/device/checkout') {
+        checkoutIdempotencyKeys.push(opts?.body?.idempotencyKey);
+        return { ok: true, status: 200, data: { orderId: 'ord_retry_ok' } };
+      }
+      if (endpoint === '/api/device/store') {
+        return { ok: false, status: 503, data: null };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    // Pin task_personal to personalSession EVEN THOUGH enterpriseSession was opened more recently
+    await managedKeys.bindTaskBillingSession('task_personal', 'user_multi', personalSession.sid);
+    await managedKeys.bindTaskBillingSession('task_enterprise', 'user_multi', enterpriseSession.sid);
+
+    jest.spyOn(globalThis, 'fetch').mockResolvedValue({
+      ok: true,
+      json: async () => ({ data: [{ id: 'deepseek-flash', capability_metadata: { operations: ['chat'] } }] }),
+    } as any);
+
+    const personalResolved = await managedKeys.resolveForUser('user_multi', 'task_personal');
+    const enterpriseResolved = await managedKeys.resolveForUser('user_multi', 'task_enterprise');
+    expect(personalResolved?.apiKey).toBe('uh_live_acc_personal_key');
+    expect(enterpriseResolved?.apiKey).toBe('uh_live_acc_enterprise_key');
+
+    // Explicit client idempotencyKey is forwarded verbatim to /api/device/checkout
+    await billing.checkoutProduct('user_multi', personalSession.sid, {
+      versionId: 'ver_1',
+      tierId: 'pack_1000',
+      idempotencyKey: '11111111-2222-4333-8444-555555555555',
+    });
+    expect(checkoutIdempotencyKeys).toEqual(['11111111-2222-4333-8444-555555555555']);
+
+    // Single-model deployment retries the SAME candidate after auth_failed key rotation
+    let resolveCalls = 0;
+    const singleModelResolver = {
+      enabled: true,
+      resolveForUser: jest.fn(async () => {
+        resolveCalls += 1;
+        return {
+          baseURL: 'https://llmrouter.quukk.com/v1',
+          apiKey: resolveCalls === 1 ? 'uh_live_stale_key' : 'uh_live_fresh_key',
+          models: ['deepseek-flash'],
+        };
+      }),
+      invalidateKeyForUser: jest.fn(async () => undefined),
+    };
+    const mockRunner: any = {
+      buildPrompt: () => 'summarize',
+      buildDecisionPrompt: () => 'decide',
+      runModel: jest.fn()
+        .mockRejectedValueOnce(new OpencodeExecutionError('auth_failed', 'auth_failed', 'model', EMPTY_USAGE))
+        .mockResolvedValueOnce({ summary: 'Rotated and succeeded!', usage: EMPTY_USAGE, cost: 0 }),
+    };
+    const router = new OpencodeModelRouter(
+      { getModels: jest.fn() } as any,
+      mockRunner,
+      {
+        get: jest.fn(async () => ({ openUntil: null, failures: 0 })),
+        tryAcquireProbe: jest.fn(),
+        recordFailure: jest.fn(),
+        recordSuccess: jest.fn(async () => undefined),
+      } as any,
+      new ConfigService({}),
+      () => 1000,
+      singleModelResolver,
+    );
+    router.onModuleInit();
+
+    const out = await router.run({
+      taskId: 'task_rot_1',
+      intent: 'Summarize',
+      requestedByUserId: 'user_multi',
+      pageSnapshot: { title: 'T', content: 'C' },
+      mode: 'question',
+    });
+    expect(out.summary).toBe('Rotated and succeeded!');
+    expect(singleModelResolver.invalidateKeyForUser).toHaveBeenCalledWith('user_multi', 'task_rot_1');
+    expect(mockRunner.runModel).toHaveBeenCalledTimes(2);
+    expect(mockRunner.runModel).toHaveBeenNthCalledWith(
+      2,
+      'summarize',
+      'unihub/deepseek-flash',
+      expect.any(Number),
+      undefined,
+      expect.objectContaining({
+        unihubProvider: expect.objectContaining({ apiKey: 'uh_live_fresh_key' }),
+      }),
+    );
   });
 });
