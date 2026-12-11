@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
@@ -15,14 +15,24 @@ import type { OnboardingPrincipal } from '../../onboard/onboarding-token.guard';
 import { capAgentGrant, capAgentRole } from '../authorization/agent-owner-role';
 import { BusinessException } from '../filters/business-error';
 import { lockConnectionOwner, readPersonalKeyRotation } from '../user/personal-key-rotation';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 
 @Injectable()
 export class AgentService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    @Optional() private readonly quota?: UniHubQuotaService,
+  ) {}
 
   async create(ownerId: string, dto: CreateAgentDto) {
     const id = dto.idempotencyKey ? deterministicAgentId(ownerId, dto.idempotencyKey) : undefined;
     const description = dto.description ?? undefined;
+    if (this.quota) {
+      const existingReplay = id ? await this.prisma.agent.findUnique({ where: { id } }) : null;
+      if (!existingReplay) {
+        await this.quota.assertCanCreateAgent(ownerId);
+      }
+    }
     const data = {
       ...(id ? { id } : {}),
       ownerId,

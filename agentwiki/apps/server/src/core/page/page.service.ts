@@ -1,7 +1,7 @@
 import { SourceFreshnessService, EVIDENCE_READ_FIELDS } from '../source-freshness/source-freshness.service';
 import { sourceGenerationInvalidation } from './source-generation';
 import { assertPageTitle } from './page-title';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { CreatePageDto, UpdatePageDto } from '../dto/page.dto';
 import { BusinessException } from '../filters/business-error';
@@ -14,6 +14,7 @@ import { PageTemplateService } from '../../page-templates/page-template.service'
 import { AuthorizationService, type Principal } from '../authorization/authorization.service';
 import { ContentTreeService, MUTATION_TRANSACTION_TIMEOUT_MS } from '../../content-tree/content-tree.service';
 import { ContentTreeError } from '../../content-tree/content-tree.types';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 
 export interface PaginatedResult<T> {
   data: T[];
@@ -71,6 +72,7 @@ export class PageService {
     private readonly pageTemplates: PageTemplateService,
     private readonly authorization: AuthorizationService,
     private readonly contentTree: ContentTreeService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   private slugify(text: string): string {
@@ -90,6 +92,7 @@ export class PageService {
       where: { id: data.spaceId, deletedAt: null },
     });
     if (!space) throw new NotFoundException('Space not found');
+    await this.quota?.assertCanCreatePages(data.spaceId, 1, principal.userId);
 
     const slug = data.slug || (this.slugify(data.title) + '-' + Date.now().toString(36));
     const userId = principal.userId;

@@ -2,7 +2,7 @@ import { sourceGenerationInvalidation } from '../core/page/source-generation';
 import { extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
 import type { Readable } from 'node:stream';
-import { BadRequestException, Inject, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, SpaceAttachmentStatus, type SpaceAttachment } from '@prisma/client';
 import { canonicalBytes, FlatAttachmentPathSchema } from '@neomei/agentwiki-sync-protocol';
 import { AuthorizationService, SPACE_ATTACHMENT_UPLOAD_ROLES, type Principal, type SpaceRole } from '../core/authorization/authorization.service';
@@ -12,6 +12,7 @@ import { SearchService } from '../core/search/search.service';
 import { GraphMaintenance } from '../knowledge-graph/graph-maintenance';
 import { isSyncV3RevisionFormat } from '../core/sync/sync-revision-format';
 import { PrismaService } from '../database/prisma.service';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import { ATTACHMENT_CONFIG, type AttachmentConfig } from './attachment.config';
 import {
   type AttachmentListQueryDto,
@@ -249,6 +250,7 @@ export class AttachmentService {
     private readonly searchService: SearchService,
     private readonly graphMaintenance: GraphMaintenance,
     private readonly renamePreviewTokens: AttachmentRenamePreviewTokenService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async list(
@@ -303,6 +305,7 @@ export class AttachmentService {
         }
         throw error;
       }
+      await this.quota?.assertCanUploadAttachment(spaceId, prepared.sizeBytes, principal.userId);
       const normalized = normalizeAttachmentName(prepared.displayName);
       const normalizedPrepared = {
         ...prepared,
