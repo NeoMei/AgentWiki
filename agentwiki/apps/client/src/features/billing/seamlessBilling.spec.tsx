@@ -392,4 +392,63 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     expect(screen.getByText('8,000')).toBeInTheDocument();
     writeAuthSession(null, null);
   });
+
+  it('localizes order and credit activity statuses in Chinese without leaking raw English enums', async () => {
+    localStorage.setItem('agentwiki.language.v1', 'zh-CN');
+    const initialStore = {
+      account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+      currency: 'CNY',
+      versionId: 'ver_1',
+      availableCredits: 500,
+      heldCredits: 0,
+      availableUnits: '500000000',
+      walletMinor: 0,
+      walletYuan: '0.00',
+      walletFrozen: false,
+      creditPacks: [],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat', 'alipay'],
+      orders: [
+        { id: 'ord_1', name: '天枢 Plus 月卡', paidMinor: 3900, status: 'fulfilled', createdAt: '2026-12-11T10:39:25.000Z' },
+        { id: 'ord_2', name: '天枢 Pro 月卡', paidMinor: 8900, status: 'confirmed', grantStatus: 'pending', createdAt: '2026-12-11T10:40:00.000Z' },
+      ],
+    };
+
+    vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+      if (url === '/billing/store') return { data: initialStore } as any;
+      if (url === '/billing/activity') {
+        return {
+          data: {
+            entries: [
+              { id: 'act_1', requestId: 'req_1', status: 'settled', model: 'deepseek-chat', operation: 'chat', authorizedCredits: 10, settledCredits: 6, createdAt: '2026-12-11T10:41:00.000Z' },
+              { id: 'act_2', requestId: 'req_2', status: 'released', model: 'deepseek-chat', operation: 'chat', authorizedCredits: 10, settledCredits: 0, createdAt: '2026-12-11T10:42:00.000Z' },
+            ],
+          },
+        } as any;
+      }
+      throw new Error('Unexpected GET ' + url);
+    });
+
+    render(
+      <LanguageProvider>
+        <AuthProvider>
+          <BillingModal
+            initialTab="activity"
+            initialStore={initialStore}
+            onClose={() => {}}
+            onStoreUpdated={() => {}}
+          />
+        </AuthProvider>
+      </LanguageProvider>,
+    );
+
+    expect(await screen.findByText('已生效')).toBeInTheDocument();
+    expect(screen.getByText('权益发放中')).toBeInTheDocument();
+    expect(await screen.findByText('已扣费')).toBeInTheDocument();
+    expect(screen.getByText('已退回')).toBeInTheDocument();
+    expect(screen.queryByText('fulfilled')).not.toBeInTheDocument();
+    expect(screen.queryByText('settled')).not.toBeInTheDocument();
+    expect(screen.queryByText('released')).not.toBeInTheDocument();
+  });
 });
