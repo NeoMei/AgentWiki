@@ -258,4 +258,46 @@ describe('UniHubQuotaService', () => {
       businessCode: 'QUOTA_STORAGE_LIMIT_EXCEEDED',
     });
   });
+
+  it('enforces single-file and delta storage limits for Sync v3 attachment uploads and updates', async () => {
+    const nearFull = makeMocks({ storageBytes: BigInt(100 * 1024 * 1024) }); // Free limit = 100 MB, maxFile = 5 MB
+    // Oversized single file rejected early during blob chunk upload
+    await expect(
+      nearFull.service.assertFileSizeWithinLimit('space-1', BigInt(6 * 1024 * 1024), 'owner-1'),
+    ).rejects.toMatchObject({
+      businessCode: 'QUOTA_FILE_SIZE_EXCEEDED',
+    });
+    await expect(
+      nearFull.service.assertFileSizeWithinLimit('space-1', BigInt(2 * 1024 * 1024), 'owner-1'),
+    ).resolves.toBeUndefined();
+
+    // In-place replacement with zero net growth is allowed even at 100% storage
+    await expect(
+      nearFull.service.assertCanUploadAttachmentChange('space-1', BigInt(2 * 1024 * 1024), 0n, 'owner-1'),
+    ).resolves.toBeUndefined();
+
+    // Net growth past 100 MB is blocked
+    await expect(
+      nearFull.service.assertCanUploadAttachmentChange('space-1', BigInt(2 * 1024 * 1024), BigInt(1024), 'owner-1'),
+    ).rejects.toMatchObject({
+      businessCode: 'QUOTA_STORAGE_LIMIT_EXCEEDED',
+    });
+  });
+
+  it('uses transactional db client when enforcing space and agent limits during onboarding bootstrap', async () => {
+    const { service } = makeMocks({ spacesCount: 0, agentsCount: 0 });
+    const tx: any = {
+      spaceMember: { count: jest.fn(async () => 2) },
+      agent: { count: jest.fn(async () => 1) },
+    };
+
+    await expect(service.assertCanCreateSpace('owner-1', undefined, tx)).rejects.toMatchObject({
+      businessCode: 'QUOTA_SPACE_LIMIT_EXCEEDED',
+    });
+    await expect(service.assertCanCreateAgent('owner-1', undefined, tx)).rejects.toMatchObject({
+      businessCode: 'QUOTA_AGENT_LIMIT_EXCEEDED',
+    });
+    expect(tx.spaceMember.count).toHaveBeenCalledTimes(1);
+    expect(tx.agent.count).toHaveBeenCalledTimes(1);
+  });
 });

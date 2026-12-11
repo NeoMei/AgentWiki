@@ -2,6 +2,7 @@ import {
   Injectable,
   InternalServerErrorException,
   NotFoundException,
+  Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { Prisma } from '@prisma/client';
@@ -11,6 +12,7 @@ import {
   type AgentAccessRole,
 } from '@neomei/agentwiki-sync-protocol';
 import { LocalSyncInstallationService } from '../core/agent/local-sync-installation.service';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import { BusinessException } from '../core/filters/business-error';
 import { isSupportedLocalSyncVersion } from '../core/local-sync-version';
 import { PrismaService } from '../database/prisma.service';
@@ -93,6 +95,7 @@ export class OnboardBootstrapService {
     private readonly redis: RedisService,
     private readonly installations: LocalSyncInstallationService,
     private readonly config: ConfigService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async listSpaces(context: OnboardingPrincipal) {
@@ -496,6 +499,9 @@ export class OnboardBootstrapService {
     return this.prisma.$transaction(async (tx) => {
       await lockConnectionOwner(tx, userId);
       await assertCurrentOnboardingAuthorization(tx, context);
+      if (plan.space.mode === 'create') {
+        await this.quota?.assertCanCreateSpace(userId, undefined, tx);
+      }
       const space = plan.space.mode === 'create'
         ? await tx.space.create({
           data: {
@@ -515,6 +521,7 @@ export class OnboardBootstrapService {
         });
       if (!space) throw new BusinessException('SPACE_ACCESS_DENIED');
 
+      await this.quota?.assertCanCreateAgent(userId, undefined, tx);
       const agent = await tx.agent.create({
         data: {
           ownerId: userId,

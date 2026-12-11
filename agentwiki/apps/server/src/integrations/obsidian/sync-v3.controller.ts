@@ -6,6 +6,7 @@ import {
   Headers,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   Post,
   Put,
@@ -40,6 +41,8 @@ import {
   TREE_SYNC_V2_LIMITS,
 } from '@neomei/agentwiki-sync-protocol';
 import type { Response } from 'express';
+import type { Readable } from 'node:stream';
+import { createSoftThrottleStream, UniHubQuotaService } from '../../billing/unihub-quota.service';
 import type { Principal } from '../../core/authorization/authorization.service';
 import { HumanDeviceGuard, type HumanDevicePrincipal } from './human-device.guard';
 import { SyncCapabilitiesService } from './sync-capabilities.service';
@@ -64,6 +67,7 @@ export class SyncV3Controller {
     private readonly bootstrap: SyncV3BootstrapService,
     private readonly blobs: SyncV3BlobService,
     private readonly pushSessions: SyncV3PushSessionService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   @Get('capabilities')
@@ -340,11 +344,37 @@ export class SyncV3Controller {
       revisionId,
       attachmentId,
     );
+    const stream = download.stream;
+    if (response.destroyed) {
+      stream.destroy();
+      return new StreamableFile(stream);
+    }
+    const bandwidth = await this.quota?.recordAndEvaluateBandwidth(
+      spaceId,
+      download.sizeBytes,
+      request.user.userId,
+    );
+    let outputStream: Readable = stream;
+    if (bandwidth?.throttled) {
+      response.setHeader('X-AgentWiki-Bandwidth-Throttled', '1');
+      const throttle = createSoftThrottleStream(bandwidth.throttleBytesPerSec);
+      stream.pipe(throttle);
+      stream.once('error', (err) => throttle.destroy(err));
+      outputStream = throttle;
+    }
+    const closeStream = () => {
+      if (outputStream !== stream) outputStream.destroy();
+      stream.destroy();
+    };
+    if (typeof response.once === 'function') {
+      response.once('close', closeStream);
+      outputStream.once('close', () => response.off?.('close', closeStream));
+    }
     response.setHeader('Content-Type', download.mimeType);
     response.setHeader('Content-Length', String(download.sizeBytes));
     response.setHeader('Cache-Control', 'private, no-store');
     response.setHeader('X-Content-Type-Options', 'nosniff');
-    return new StreamableFile(download.stream);
+    return new StreamableFile(outputStream);
   }
 
   private parseSpaceId(value: string): string {
