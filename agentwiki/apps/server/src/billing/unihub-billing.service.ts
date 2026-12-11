@@ -168,13 +168,13 @@ export class UniHubBillingService implements OnModuleInit {
     input: { provider: 'wechat' | 'alipay'; amountYuan: number },
   ) {
     const amount = Number(input.amountYuan);
-    if (!Number.isFinite(amount) || amount < 1 || amount > 50_000) {
-      throw new UniHubBillingException('请输入 1 ~ 50,000 之间的有效充值金额', 400, 'INVALID_AMOUNT');
+    if (!Number.isFinite(amount) || amount < 0.01 || amount > 50_000) {
+      throw new UniHubBillingException('请输入 0.01 ~ 50,000 之间的有效充值金额', 400, 'INVALID_AMOUNT');
     }
     if (!['wechat', 'alipay'].includes(input.provider)) {
       throw new UniHubBillingException('不支持的充值支付方式', 400, 'INVALID_PROVIDER');
     }
-    const amountMinor = String(Math.round(amount * 100));
+    const amountMinor = String(Math.max(1, Math.round(amount * 100)));
     const res = await this.callDevice<any>('/api/device/topups', localUserId, unihubSid, {
       method: 'POST',
       body: {

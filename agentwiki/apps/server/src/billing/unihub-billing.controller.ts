@@ -10,7 +10,7 @@ class CreateTopupDto {
   provider!: 'wechat' | 'alipay';
 
   @IsNumber()
-  @Min(1)
+  @Min(0.01)
   @Max(50000)
   amountYuan!: number;
 }

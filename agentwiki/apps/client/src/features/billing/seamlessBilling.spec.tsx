@@ -106,7 +106,7 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     expect(postSpy).toHaveBeenCalledTimes(3);
   });
 
-  it('switches BillingModal to QR top-up when wallet balance is below package price and renders payment QR', async () => {
+  it('immediately generates payment QR without an error banner when wallet balance is below package price', async () => {
     const initialStore = {
       account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
       currency: 'CNY',
@@ -137,7 +137,7 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
       throw new Error('Unexpected GET ' + url);
     });
 
-    vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+    const postSpy = vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
       if (url === '/billing/topups') {
         expect(body).toEqual({ provider: 'wechat', amountYuan: 30 });
         return {
@@ -171,12 +171,11 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     expect(screen.getByText('知识加速包 · 5,000 积分')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
 
-    // Automatically redirected to Wallet Top-up tab with ¥30 shortfall pre-filled
-    const generateBtn = await screen.findByRole('button', { name: /(生成|Generate) ¥30/i });
-    fireEvent.click(generateBtn);
-
+    // Immediately auto-generates QR without showing an insufficient-wallet error banner or extra button step
     const qrImg = await screen.findByRole('img', { name: /扫码充值二维码|Top-up QR Code/i });
     expect(qrImg.tagName.toLowerCase()).toBe('svg');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(postSpy).toHaveBeenCalledWith('/billing/topups', { provider: 'wechat', amountYuan: 30 });
   });
 
   it('reuses the same checkout idempotencyKey when retrying after a transient 502 error', async () => {
@@ -450,5 +449,110 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     expect(screen.queryByText('fulfilled')).not.toBeInTheDocument();
     expect(screen.queryByText('settled')).not.toBeInTheDocument();
     expect(screen.queryByText('released')).not.toBeInTheDocument();
+  });
+
+  it('auto-generates QR for upgrades with low balance and automatically completes the upgrade after payment', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      localStorage.setItem('agentwiki.language.v1', 'zh-CN');
+      const initialStore = {
+        account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+        currency: 'CNY',
+        versionId: 'ver_1',
+        availableCredits: 500,
+        heldCredits: 0,
+        availableUnits: '500000000',
+        walletMinor: 1000, // ¥10
+        walletYuan: '10.00',
+        walletFrozen: false,
+        creditPacks: [],
+        memberships: [
+          {
+            tierId: 'pro_monthly',
+            tierRank: 20,
+            productType: 'membership',
+            rule: { priceMinor: 8900, baseCredits: 10000, bonusCredits: 2000, billingCycle: 'monthly' },
+            display: { name: '天枢 Pro 月卡', description: '高阶版', benefits: ['12,000 积分'] },
+          },
+        ],
+        activeSubscriptions: [
+          { id: 'sub_1', tierId: 'plus_monthly', tierRank: 10, name: '天枢 Plus 月卡', status: 'active' },
+        ],
+        providers: ['wechat', 'alipay'],
+        orders: [],
+      };
+      const upgradedStore = {
+        ...initialStore,
+        walletMinor: 3900,
+        walletYuan: '39.00',
+        activeSubscriptions: [
+          { id: 'sub_2', tierId: 'pro_monthly', tierRank: 20, name: '天枢 Pro 月卡', status: 'active' },
+        ],
+      };
+
+      let storeCalls = 0;
+      vi.spyOn(api, 'get').mockImplementation(async (url: string) => {
+        if (url === '/billing/store') {
+          storeCalls += 1;
+          return { data: storeCalls >= 2 ? { ...initialStore, walletMinor: 8900, walletYuan: '89.00' } : initialStore } as any;
+        }
+        if (url === '/billing/topups/top_upgrade_1') {
+          return { data: { id: 'top_upgrade_1', status: 'succeeded', amountMinor: 7900 } } as any;
+        }
+        throw new Error('Unexpected GET ' + url);
+      });
+
+      const checkoutCalls: any[] = [];
+      vi.spyOn(api, 'post').mockImplementation(async (url: string, body: any) => {
+        if (url === '/billing/topups') {
+          expect(body).toEqual({ provider: 'wechat', amountYuan: 79 });
+          return {
+            data: {
+              id: 'top_upgrade_1',
+              status: 'pending',
+              amountMinor: '7900',
+              provider: 'wechat',
+              checkoutSession: { kind: 'qrcode', provider: 'wechat', codeUrl: 'weixin://wxpay/bizpayurl?pr=UPGRADE79' },
+            },
+          } as any;
+        }
+        if (url === '/billing/checkout') {
+          checkoutCalls.push(body);
+          return { data: { order: { id: 'ord_up_1' }, store: upgradedStore, fulfillmentPending: false } } as any;
+        }
+        throw new Error('Unexpected POST ' + url);
+      });
+
+      render(
+        <LanguageProvider>
+          <BillingModal
+            initialStore={initialStore}
+            onClose={() => {}}
+            onStoreUpdated={() => {}}
+          />
+        </LanguageProvider>,
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /立即升级/ }));
+
+      // No red error banner; QR immediately rendered
+      expect(await screen.findByRole('img', { name: '扫码充值二维码' })).toBeInTheDocument();
+      expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+      // Polling detects payment confirmation and automatically triggers upgrade checkout
+      await vi.advanceTimersByTimeAsync(3_100);
+
+      await waitFor(() => {
+        expect(checkoutCalls).toHaveLength(1);
+      });
+      expect(checkoutCalls[0]).toMatchObject({
+        versionId: 'ver_1',
+        tierId: 'pro_monthly',
+        upgrade: true,
+      });
+      expect(await screen.findByText(/已成功升级至「天枢 Pro 月卡」/)).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
