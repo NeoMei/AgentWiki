@@ -97,6 +97,18 @@ export function formatActivityStatus(
   }
 }
 
+interface PendingPurchase {
+  card: any;
+  isUpgrade: boolean;
+  priceMinor: number;
+  shortfallMinor: number;
+}
+
+function formatAmountInput(minor: number): string {
+  const yuan = Math.max(1, Math.round(minor)) / 100;
+  return yuan % 1 === 0 ? yuan.toFixed(0) : yuan.toFixed(2);
+}
+
 interface ActivityEntry {
   id: string;
   requestId: string;
@@ -132,7 +144,7 @@ export const BillingModal: React.FC<{
   const [amountYuan, setAmountYuan] = useState('39');
   const [creatingQr, setCreatingQr] = useState(false);
   const [activeTopup, setActiveTopup] = useState<any | null>(null);
-  const [pendingCard, setPendingCard] = useState<any | null>(null);
+  const [pendingPurchase, setPendingPurchase] = useState<PendingPurchase | null>(null);
 
   // Activity state
   const [activity, setActivity] = useState<ActivityEntry[]>([]);
@@ -142,7 +154,14 @@ export const BillingModal: React.FC<{
   const fulfillTimerRef = useRef<number | null>(null);
   const initialTokenRef = useRef<string | null>(token);
   const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
+  const pendingPurchaseRef = useRef<PendingPurchase | null>(null);
+  const autoCompletingRef = useRef(false);
+  const qrRequestSeqRef = useRef(0);
   const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
+
+  useEffect(() => {
+    pendingPurchaseRef.current = pendingPurchase;
+  }, [pendingPurchase]);
 
   useEffect(() => () => {
     if (fulfillTimerRef.current) {
@@ -233,12 +252,28 @@ export const BillingModal: React.FC<{
             pollTimerRef.current = null;
           }
           setActiveTopup(next);
-          setSuccessMsg(
-            zh
-              ? `充值 ${formatMoney(next.amountMinor, store?.currency)} 已实时到账！`
-              : `Top-up ${formatMoney(next.amountMinor, store?.currency)} credited!`,
-          );
           await loadStore(true);
+          const queued = pendingPurchaseRef.current;
+          if (queued && !autoCompletingRef.current) {
+            autoCompletingRef.current = true;
+            const queuedName = queued.card.display?.name || queued.card.name || queued.card.tierId;
+            setSuccessMsg(
+              zh
+                ? `支付已到账，正在自动完成「${queuedName}」${queued.isUpgrade ? '升级' : '开通'}…`
+                : `Payment received. Completing "${queuedName}" automatically...`,
+            );
+            try {
+              await handleBuyCard(queued.card, queued.isUpgrade, { skipBalanceCheck: true });
+            } finally {
+              autoCompletingRef.current = false;
+            }
+          } else {
+            setSuccessMsg(
+              zh
+                ? `充值 ${formatMoney(next.amountMinor, store?.currency)} 已实时到账！`
+                : `Top-up ${formatMoney(next.amountMinor, store?.currency)} credited!`,
+            );
+          }
         }
       } catch (err: any) {
         if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
@@ -267,26 +302,74 @@ export const BillingModal: React.FC<{
     return Number(rule.priceMinor ?? card?.priceMinor ?? 0);
   };
 
-  const handleBuyCard = async (card: any, isUpgrade = false) => {
-    if (!store?.versionId || buyingTier) return;
+  const requestTopupQr = async (targetProvider: 'wechat' | 'alipay', targetAmountYuan: number) => {
+    if (!Number.isFinite(targetAmountYuan) || targetAmountYuan < 0.01 || targetAmountYuan > 50_000) {
+      setError(zh ? '请输入 0.01 ~ 50,000 元之间的有效充值金额' : 'Enter a valid amount between 0.01 and 50,000');
+      return;
+    }
+    const seq = ++qrRequestSeqRef.current;
+    setCreatingQr(true);
+    setError('');
+    try {
+      const res = await api.post('/billing/topups', {
+        provider: targetProvider,
+        amountYuan: targetAmountYuan,
+      });
+      if (seq !== qrRequestSeqRef.current) return;
+      const data = res.data;
+      const resolvedUrl =
+        data?.checkoutSession?.codeUrl || data?.codeUrl || data?.qrCodeUrl || data?.payUrl || '';
+      if (!resolvedUrl && !['succeeded', 'paid', 'credited'].includes(data?.status)) {
+        setError(zh ? '支付通道未返回有效付款码，请稍后重试或切换支付方式' : 'Payment gateway did not return a valid QR code');
+        return;
+      }
+      setActiveTopup(data);
+    } catch (err: any) {
+      if (seq !== qrRequestSeqRef.current) return;
+      if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
+        setAuthRequiredError(true);
+        return;
+      }
+      setError(err?.response?.data?.message || (zh ? '创建支付二维码失败' : 'Failed to create payment QR code'));
+    } finally {
+      if (seq === qrRequestSeqRef.current) setCreatingQr(false);
+    }
+  };
+
+  const startDirectPaymentForCard = (
+    card: any,
+    isUpgrade: boolean,
+    neededMinor: number,
+    availableMinor: number,
+  ) => {
+    const shortfallMinor = Math.max(1, Math.round(neededMinor - availableMinor));
+    const shortfallStr = formatAmountInput(shortfallMinor);
+    const nextPending: PendingPurchase = { card, isUpgrade, priceMinor: neededMinor, shortfallMinor };
+    pendingPurchaseRef.current = nextPending;
+    setPendingPurchase(nextPending);
+    setAmountYuan(shortfallStr);
+    setActiveTopup(null);
     setError('');
     setSuccessMsg('');
+    setTab('topup');
+    void requestTopupQr(provider, Number(shortfallStr));
+  };
+
+  const handleBuyCard = async (
+    card: any,
+    isUpgrade = false,
+    options?: { skipBalanceCheck?: boolean },
+  ) => {
+    if (!store?.versionId || buyingTier) return;
+    setError('');
+    if (!options?.skipBalanceCheck) setSuccessMsg('');
 
     const priceMinor = getEffectivePriceMinor(card);
     const walletMinor = Number(store.walletMinor || 0);
     const cardName = card.display?.name || card.name || card.tierId;
 
-    if (!isUpgrade && walletMinor < priceMinor) {
-      const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
-      setPendingCard(card);
-      setAmountYuan(String(shortfallYuan));
-      setActiveTopup(null);
-      setTab('topup');
-      setError(
-        zh
-          ? `当前钱包余额 ${formatMoney(walletMinor, currency)}，购买「${cardName}」还差 ¥${shortfallYuan}，请先扫码充值至钱包`
-          : `Wallet balance is ${formatMoney(walletMinor, currency)}. Top up ¥${shortfallYuan} first to purchase "${cardName}".`,
-      );
+    if (!options?.skipBalanceCheck && walletMinor < priceMinor) {
+      startDirectPaymentForCard(card, isUpgrade, priceMinor, walletMinor);
       return;
     }
 
@@ -307,7 +390,9 @@ export const BillingModal: React.FC<{
         setStore(res.data.store);
         onStoreUpdated(res.data.store);
       }
-      setPendingCard(null);
+      pendingPurchaseRef.current = null;
+      setPendingPurchase(null);
+      setActiveTopup(null);
       setTab('plans');
 
       const orderId = res.data?.order?.order?.id || res.data?.order?.id || null;
@@ -364,10 +449,9 @@ export const BillingModal: React.FC<{
       }
       if (code === 'WALLET_INSUFFICIENT_FUNDS') {
         const neededMinor = Number(err?.response?.data?.details?.amountMinor ?? priceMinor);
-        const shortfallYuan = Math.max(1, Math.ceil((neededMinor - walletMinor) / 100));
-        setPendingCard(card);
-        setAmountYuan(String(shortfallYuan));
-        setTab('topup');
+        const availableMinor = Number(err?.response?.data?.details?.availableMinor ?? walletMinor);
+        startDirectPaymentForCard(card, isUpgrade, neededMinor, availableMinor);
+        return;
       }
       setError(err?.response?.data?.message || (zh ? '购买失败，请稍后重试' : 'Purchase failed, please try again'));
     } finally {
@@ -378,36 +462,8 @@ export const BillingModal: React.FC<{
   const handleCreateTopup = async (e: React.FormEvent) => {
     e.preventDefault();
     if (creatingQr) return;
-    const num = Number(amountYuan);
-    if (!Number.isFinite(num) || num < 1 || num > 50_000) {
-      setError(zh ? '请输入 1 ~ 50,000 元之间的有效充值金额' : 'Enter a valid top-up amount between 1 and 50,000');
-      return;
-    }
-    setCreatingQr(true);
-    setError('');
     setSuccessMsg('');
-    try {
-      const res = await api.post('/billing/topups', {
-        provider,
-        amountYuan: num,
-      });
-      const data = res.data;
-      const resolvedUrl =
-        data?.checkoutSession?.codeUrl || data?.codeUrl || data?.qrCodeUrl || data?.payUrl || '';
-      if (!resolvedUrl && !['succeeded', 'paid', 'credited'].includes(data?.status)) {
-        setError(zh ? '支付通道未返回有效付款码，请稍后重试或切换支付方式' : 'Payment gateway did not return a valid QR code');
-        return;
-      }
-      setActiveTopup(data);
-    } catch (err: any) {
-      if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
-        setAuthRequiredError(true);
-        return;
-      }
-      setError(err?.response?.data?.message || (zh ? '创建充值二维码失败' : 'Failed to create top-up QR code'));
-    } finally {
-      setCreatingQr(false);
-    }
+    await requestTopupQr(provider, Number(amountYuan));
   };
 
   const qrUrl =
@@ -781,11 +837,32 @@ export const BillingModal: React.FC<{
         {tab === 'topup' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <form onSubmit={handleCreateTopup} className="space-y-4">
-              {pendingCard ? (
-                <div className="rounded-xl border border-blue-200 bg-blue-50 p-3 text-xs text-blue-800">
-                  {zh
-                    ? `充值到账后即可一键完成「${pendingCard.display?.name || pendingCard.tierId}」购买。`
-                    : `Once credited, you can immediately activate "${pendingCard.display?.name || pendingCard.tierId}".`}
+              {pendingPurchase ? (
+                <div className="rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-900 space-y-1">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="font-semibold">
+                      {zh
+                        ? `正在${pendingPurchase.isUpgrade ? '升级至' : '购买'}「${pendingPurchase.card.display?.name || pendingPurchase.card.tierId}」`
+                        : `${pendingPurchase.isUpgrade ? 'Upgrading to' : 'Purchasing'} "${pendingPurchase.card.display?.name || pendingPurchase.card.tierId}"`}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        pendingPurchaseRef.current = null;
+                        setPendingPurchase(null);
+                        setActiveTopup(null);
+                        setTab('plans');
+                      }}
+                      className="text-[11px] text-blue-700 underline hover:text-blue-900"
+                    >
+                      {zh ? '取消' : 'Cancel'}
+                    </button>
+                  </div>
+                  <p className="text-blue-800/90 leading-relaxed">
+                    {zh
+                      ? `扫码支付差额 ${formatMoney(pendingPurchase.shortfallMinor, currency)}，付款成功后将自动完成${pendingPurchase.isUpgrade ? '升级（旧套餐剩余价值将自动折算退回钱包）' : '开通'}。`
+                      : `Scan to pay the ${formatMoney(pendingPurchase.shortfallMinor, currency)} balance. Your ${pendingPurchase.isUpgrade ? 'upgrade' : 'plan'} activates automatically once confirmed.`}
+                  </p>
                 </div>
               ) : null}
               <div>
@@ -797,7 +874,13 @@ export const BillingModal: React.FC<{
                     <button
                       key={p}
                       type="button"
-                      onClick={() => { setProvider(p); setActiveTopup(null); }}
+                      onClick={() => {
+                        setProvider(p);
+                        setActiveTopup(null);
+                        if (pendingPurchase && !topupPaid) {
+                          void requestTopupQr(p, Number(amountYuan));
+                        }
+                      }}
                       className={`rounded-xl border px-3 py-2.5 text-sm font-medium transition ${
                         provider === p
                           ? 'border-blue-600 bg-blue-50 text-blue-700'
@@ -812,29 +895,33 @@ export const BillingModal: React.FC<{
 
               <div>
                 <label className="block text-xs font-medium text-gray-700 mb-2">
-                  {zh ? '充值金额（元）' : 'Top-up Amount (CNY)'}
+                  {pendingPurchase
+                    ? (zh ? '本次需支付金额（元）' : 'Amount Due (CNY)')
+                    : (zh ? '充值金额（元）' : 'Top-up Amount (CNY)')}
                 </label>
-                <div className="grid grid-cols-4 gap-2 mb-2">
-                  {['15', '39', '89', '198'].map((preset) => (
-                    <button
-                      key={preset}
-                      type="button"
-                      onClick={() => { setAmountYuan(preset); setActiveTopup(null); }}
-                      className={`rounded-lg border py-1.5 text-xs font-medium ${
-                        amountYuan === preset
-                          ? 'border-blue-600 bg-blue-50 text-blue-700'
-                          : 'border-gray-200 text-gray-700 hover:bg-gray-50'
-                      }`}
-                    >
-                      ¥{preset}
-                    </button>
-                  ))}
-                </div>
+                {!pendingPurchase ? (
+                  <div className="grid grid-cols-4 gap-2 mb-2">
+                    {['15', '39', '89', '198'].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => { setAmountYuan(preset); setActiveTopup(null); }}
+                        className={`rounded-lg border py-1.5 text-xs font-medium ${
+                          amountYuan === preset
+                            ? 'border-blue-600 bg-blue-50 text-blue-700'
+                            : 'border-gray-200 text-gray-700 hover:bg-gray-50'
+                        }`}
+                      >
+                        ¥{preset}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
                 <input
                   type="number"
-                  min={1}
+                  min={0.01}
                   max={50000}
-                  step="1"
+                  step="0.01"
                   value={amountYuan}
                   onChange={(e) => { setAmountYuan(e.target.value); setActiveTopup(null); }}
                   className="w-full rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -848,7 +935,9 @@ export const BillingModal: React.FC<{
               >
                 {creatingQr
                   ? (zh ? '生成付款码中…' : 'Generating QR Code...')
-                  : (zh ? `生成 ¥${amountYuan || 0} 扫码支付二维码` : `Generate ¥${amountYuan || 0} QR Code`)}
+                  : activeTopup && qrUrl
+                    ? (zh ? `刷新 ¥${amountYuan || 0} 付款二维码` : `Refresh ¥${amountYuan || 0} QR Code`)
+                    : (zh ? `生成 ¥${amountYuan || 0} 扫码支付二维码` : `Generate ¥${amountYuan || 0} QR Code`)}
               </button>
             </form>
 
@@ -856,23 +945,31 @@ export const BillingModal: React.FC<{
               {topupPaid ? (
                 <div className="space-y-3 py-4">
                   <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
-                    <CheckCircle2 size={26} />
+                    {buyingTier ? <Loader2 size={24} className="animate-spin" /> : <CheckCircle2 size={26} />}
                   </div>
                   <p className="text-sm font-semibold text-gray-900">
-                    {zh ? '充值已实时到账，钱包余额已更新！' : 'Payment confirmed and wallet credited!'}
+                    {buyingTier
+                      ? (zh ? '支付已到账，正在自动完成套餐开通…' : 'Payment confirmed. Activating your plan...')
+                      : (zh ? '支付已实时到账，钱包余额已更新！' : 'Payment confirmed and wallet credited!')}
                   </p>
-                  {pendingCard ? (
+                  {pendingPurchase && !buyingTier ? (
                     <button
                       type="button"
-                      disabled={Boolean(buyingTier)}
-                      onClick={() => void handleBuyCard(pendingCard)}
-                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                      onClick={() => void handleBuyCard(pendingPurchase.card, pendingPurchase.isUpgrade, { skipBalanceCheck: true })}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
                     >
                       {zh
-                        ? `立即完成购买「${pendingCard.display?.name || pendingCard.tierId}」`
-                        : `Complete purchase of "${pendingCard.display?.name || pendingCard.tierId}"`}
+                        ? `重试完成${pendingPurchase.isUpgrade ? '升级' : '购买'}「${pendingPurchase.card.display?.name || pendingPurchase.card.tierId}」`
+                        : `Retry ${pendingPurchase.isUpgrade ? 'upgrade' : 'purchase'} of "${pendingPurchase.card.display?.name || pendingPurchase.card.tierId}"`}
                     </button>
                   ) : null}
+                </div>
+              ) : creatingQr ? (
+                <div className="space-y-2.5 py-10 text-gray-500">
+                  <Loader2 size={28} className="mx-auto animate-spin text-blue-600" />
+                  <p className="text-xs font-medium text-gray-700">
+                    {zh ? '正在生成扫码支付二维码…' : 'Generating payment QR code...'}
+                  </p>
                 </div>
               ) : activeTopup && qrUrl ? (
                 <div className="space-y-3">
@@ -885,7 +982,9 @@ export const BillingModal: React.FC<{
                       : (zh ? '请使用支付宝扫一扫支付' : 'Scan with Alipay to pay')}
                   </p>
                   <p className="text-xs text-gray-500">
-                    {zh ? '正在自动检测支付状态（每 3 秒刷新）…' : 'Waiting for payment confirmation...'}
+                    {pendingPurchase
+                      ? (zh ? '支付成功后将自动为您完成开通，无需手动确认…' : 'Waiting for payment; your plan will activate automatically...')
+                      : (zh ? '正在自动检测支付状态（每 3 秒刷新）…' : 'Waiting for payment confirmation...')}
                   </p>
                 </div>
               ) : (
