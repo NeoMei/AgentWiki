@@ -277,7 +277,14 @@ export const BillingModal: React.FC<{
         provider,
         amountYuan: num,
       });
-      setActiveTopup(res.data);
+      const data = res.data;
+      const resolvedUrl =
+        data?.checkoutSession?.codeUrl || data?.codeUrl || data?.qrCodeUrl || data?.payUrl || '';
+      if (!resolvedUrl && !['succeeded', 'paid', 'credited'].includes(data?.status)) {
+        setError(zh ? '支付通道未返回有效付款码，请稍后重试或切换支付方式' : 'Payment gateway did not return a valid QR code');
+        return;
+      }
+      setActiveTopup(data);
     } catch (err: any) {
       if (err?.response?.data?.errorCode === 'UNIHUB_AUTH_REQUIRED') {
         setAuthRequiredError(true);
@@ -289,7 +296,13 @@ export const BillingModal: React.FC<{
     }
   };
 
-  const qrUrl = activeTopup?.codeUrl || activeTopup?.qrCodeUrl || activeTopup?.payUrl || '';
+  const qrUrl =
+    activeTopup?.checkoutSession?.codeUrl ||
+    activeTopup?.codeUrl ||
+    activeTopup?.qrCodeUrl ||
+    activeTopup?.payUrl ||
+    '';
+  const topupPaid = Boolean(activeTopup && ['succeeded', 'paid', 'credited'].includes(activeTopup.status));
   const prefilledEmail =
     typeof user?.email === 'string' && !user.email.endsWith('@users.unihub.internal')
       ? user.email
@@ -726,7 +739,28 @@ export const BillingModal: React.FC<{
             </form>
 
             <div className="flex flex-col items-center justify-center rounded-xl border border-gray-200 bg-gray-50 p-6 text-center">
-              {activeTopup && qrUrl ? (
+              {topupPaid ? (
+                <div className="space-y-3 py-4">
+                  <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-full bg-emerald-100 text-emerald-600">
+                    <CheckCircle2 size={26} />
+                  </div>
+                  <p className="text-sm font-semibold text-gray-900">
+                    {zh ? '充值已实时到账，钱包余额已更新！' : 'Payment confirmed and wallet credited!'}
+                  </p>
+                  {pendingCard ? (
+                    <button
+                      type="button"
+                      disabled={Boolean(buyingTier)}
+                      onClick={() => void handleBuyCard(pendingCard)}
+                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700 disabled:opacity-50"
+                    >
+                      {zh
+                        ? `立即完成购买「${pendingCard.display?.name || pendingCard.tierId}」`
+                        : `Complete purchase of "${pendingCard.display?.name || pendingCard.tierId}"`}
+                    </button>
+                  ) : null}
+                </div>
+              ) : activeTopup && qrUrl ? (
                 <div className="space-y-3">
                   <div className="rounded-xl border border-gray-200 bg-white p-3 shadow-sm inline-block">
                     <QrCodeSvg value={qrUrl} size={180} label={zh ? '扫码充值二维码' : 'Top-up QR Code'} />
@@ -737,21 +771,8 @@ export const BillingModal: React.FC<{
                       : (zh ? '请使用支付宝扫一扫支付' : 'Scan with Alipay to pay')}
                   </p>
                   <p className="text-xs text-gray-500">
-                    {['succeeded', 'paid', 'credited'].includes(activeTopup.status)
-                      ? (zh ? '支付已完成，钱包余额已更新' : 'Payment confirmed!')
-                      : (zh ? '正在自动检测支付状态（每 3 秒刷新）…' : 'Waiting for payment confirmation...')}
+                    {zh ? '正在自动检测支付状态（每 3 秒刷新）…' : 'Waiting for payment confirmation...'}
                   </p>
-                  {pendingCard && ['succeeded', 'paid', 'credited'].includes(activeTopup.status) ? (
-                    <button
-                      type="button"
-                      onClick={() => void handleBuyCard(pendingCard)}
-                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-700"
-                    >
-                      {zh
-                        ? `立即完成购买「${pendingCard.display?.name || pendingCard.tierId}」`
-                        : `Complete purchase of "${pendingCard.display?.name || pendingCard.tierId}"`}
-                    </button>
-                  ) : null}
                 </div>
               ) : (
                 <div className="text-gray-400 space-y-2 py-8">

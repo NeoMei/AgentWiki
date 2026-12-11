@@ -197,7 +197,11 @@ export class UniHubBillingService implements OnModuleInit {
         res.data,
       );
     }
-    return res.data;
+    const codeUrl = res.data?.checkoutSession?.codeUrl || res.data?.codeUrl || res.data?.qrCodeUrl || res.data?.payUrl || null;
+    return {
+      ...res.data,
+      ...(codeUrl ? { codeUrl } : {}),
+    };
   }
 
   async getTopupStatus(localUserId: string, unihubSid: string | undefined, topupId: string) {
@@ -209,7 +213,11 @@ export class UniHubBillingService implements OnModuleInit {
     if (!res.ok) {
       throw new UniHubBillingException('查询充值状态失败', res.status || 400, 'TOPUP_STATUS_FAILED');
     }
-    return res.data;
+    const codeUrl = res.data?.checkoutSession?.codeUrl || res.data?.codeUrl || res.data?.qrCodeUrl || res.data?.payUrl || null;
+    return {
+      ...res.data,
+      ...(codeUrl ? { codeUrl } : {}),
+    };
   }
 
   async checkoutProduct(

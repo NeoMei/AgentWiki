@@ -144,8 +144,14 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
           data: {
             id: 'top_1',
             status: 'pending',
-            amountMinor: 3000,
-            codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST30YUAN',
+            amountMinor: '3000',
+            provider: 'wechat',
+            checkoutSession: {
+              kind: 'qrcode',
+              provider: 'wechat',
+              codeUrl: 'weixin://wxpay/bizpayurl?pr=TEST30YUAN',
+              expiresAt: '2026-12-11T09:00:00.000Z',
+            },
           },
         } as any;
       }
