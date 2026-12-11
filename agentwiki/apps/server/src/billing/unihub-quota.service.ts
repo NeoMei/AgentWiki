@@ -1,4 +1,5 @@
 import { Injectable, Optional } from '@nestjs/common';
+import { Transform } from 'node:stream';
 import { Prisma, SpaceAttachmentStatus } from '@prisma/client';
 import { SeamlessUniHubClient } from '../core/auth/unihub/seamless-unihub-client';
 import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service';
@@ -71,6 +72,31 @@ const PERSISTENT_QUOTA_MIN_TTL_SECONDS = 300;
 const BANDWIDTH_KEY_PREFIX = 'unihub:bandwidth:';
 const BANDWIDTH_WINDOW_TTL_SECONDS = 40 * 24 * 60 * 60;
 export const BANDWIDTH_THROTTLE_BYTES_PER_SEC = 200 * 1024; // 200 KB/s soft throttle on overage
+
+export function createSoftThrottleStream(bytesPerSecond: number): Transform {
+  let pendingTimer: NodeJS.Timeout | null = null;
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      this.push(chunk);
+      const delayMs = Math.min(2000, Math.round((chunk.length / bytesPerSecond) * 1000));
+      if (delayMs <= 1) {
+        callback();
+        return;
+      }
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        callback();
+      }, delayMs);
+    },
+    destroy(error, callback) {
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      callback(error);
+    },
+  });
+}
 
 export const TIER_DISPLAY_NAMES: Record<PlanTier, string> = {
   free: '免费体验版',
@@ -598,12 +624,16 @@ export class UniHubQuotaService {
     return owner?.userId ?? fallbackUserId ?? null;
   }
 
-  async assertCanCreateSpace(userId: string, unihubSid?: string): Promise<void> {
+  async assertCanCreateSpace(
+    userId: string,
+    unihubSid?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
     if (!this.client.enabled) return;
     const state = await this.resolveQuotaForUser(userId, unihubSid);
     if (!state.enforced || state.limits.maxSpaces === null) return;
 
-    const currentSpaces = await this.prisma.spaceMember.count({
+    const currentSpaces = await db.spaceMember.count({
       where: { userId, role: 'owner', space: { deletedAt: null } },
     });
     if (currentSpaces >= state.limits.maxSpaces) {
@@ -685,12 +715,16 @@ export class UniHubQuotaService {
     }
   }
 
-  async assertCanCreateAgent(ownerId: string, unihubSid?: string): Promise<void> {
+  async assertCanCreateAgent(
+    ownerId: string,
+    unihubSid?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
     if (!this.client.enabled) return;
     const state = await this.resolveQuotaForUser(ownerId, unihubSid);
     if (!state.enforced || state.limits.maxAgents === null) return;
 
-    const currentAgents = await this.prisma.agent.count({
+    const currentAgents = await db.agent.count({
       where: { ownerId, revokedAt: null, status: { not: 'archived' } },
     });
     if (currentAgents >= state.limits.maxAgents) {
@@ -706,6 +740,103 @@ export class UniHubQuotaService {
           upgradeRequired: true,
         },
       );
+    }
+  }
+
+  async assertFileSizeWithinLimit(
+    spaceId: string,
+    fileSizeBytes: bigint | number,
+    actingUserId?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
+    if (!this.client.enabled) return;
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId, db);
+    if (!ownerId) return;
+
+    const state = await this.resolveQuotaForUser(ownerId);
+    if (!state.enforced || state.limits.maxFileMb === null) return;
+
+    const size = BigInt(fileSizeBytes);
+    const maxFileBytes = BigInt(state.limits.maxFileMb) * BigInt(MIB);
+    if (size > maxFileBytes) {
+      throw new BusinessException(
+        'QUOTA_FILE_SIZE_EXCEEDED',
+        `当前方案（${state.tierName}）单个附件最大支持 ${state.limits.maxFileMb} MB，请升级套餐或压缩文件后上传`,
+        {
+          tier: state.tier,
+          tierName: state.tierName,
+          resource: 'file_size_mb',
+          currentBytes: Number(size),
+          limitMb: state.limits.maxFileMb,
+          upgradeRequired: true,
+        },
+      );
+    }
+  }
+
+  async assertCanUploadAttachmentChange(
+    spaceId: string,
+    fileSizeBytes: bigint | number,
+    storageDeltaBytes: bigint | number,
+    actingUserId?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
+    if (!this.client.enabled) return;
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId, db);
+    if (!ownerId) return;
+
+    const state = await this.resolveQuotaForUser(ownerId);
+    if (!state.enforced) return;
+
+    const size = BigInt(fileSizeBytes);
+    if (state.limits.maxFileMb !== null) {
+      const maxFileBytes = BigInt(state.limits.maxFileMb) * BigInt(MIB);
+      if (size > maxFileBytes) {
+        throw new BusinessException(
+          'QUOTA_FILE_SIZE_EXCEEDED',
+          `当前方案（${state.tierName}）单个附件最大支持 ${state.limits.maxFileMb} MB，请升级套餐或压缩文件后上传`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'file_size_mb',
+            currentBytes: Number(size),
+            limitMb: state.limits.maxFileMb,
+            upgradeRequired: true,
+          },
+        );
+      }
+    }
+
+    const delta = BigInt(storageDeltaBytes);
+    if (delta > 0n && state.limits.maxStorageMb !== null) {
+      const ownedSpaceRows = await db.spaceMember.findMany({
+        where: { userId: ownerId, role: 'owner', space: { deletedAt: null } },
+        select: { spaceId: true },
+      });
+      const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
+      const storageAgg = ownedSpaceIds.length > 0
+        ? await db.spaceAttachment.aggregate({
+            where: { spaceId: { in: ownedSpaceIds }, status: SpaceAttachmentStatus.active },
+            _sum: { sizeBytes: true },
+          })
+        : { _sum: { sizeBytes: 0n } };
+      const usedBytes = storageAgg._sum.sizeBytes ?? 0n;
+      const limitBytes = BigInt(state.limits.maxStorageMb) * BigInt(MIB);
+      if (usedBytes + delta > limitBytes) {
+        const usedMb = Number((Number(usedBytes) / MIB).toFixed(2));
+        throw new BusinessException(
+          'QUOTA_STORAGE_LIMIT_EXCEEDED',
+          `当前方案（${state.tierName}）附件总存储上限为 ${state.limits.maxStorageMb} MB（已用 ${usedMb} MB），请升级套餐或清理附件后上传`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'storage_mb',
+            currentMb: usedMb,
+            limitMb: state.limits.maxStorageMb,
+            upgradeRequired: true,
+          },
+        );
+      }
     }
   }
 

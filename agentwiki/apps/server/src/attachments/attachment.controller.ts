@@ -14,13 +14,13 @@ import {
   UseInterceptors,
   Query,
 } from '@nestjs/common';
-import { Transform, type Readable } from 'node:stream';
+import type { Readable } from 'node:stream';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { CombinedAuthGuard } from '../core/auth/combined-auth.guard';
 import { HumanOnlyGuard } from '../core/auth/human-only.guard';
 import type { Principal } from '../core/authorization/authorization.service';
-import { UniHubQuotaService } from '../billing/unihub-quota.service';
+import { createSoftThrottleStream, UniHubQuotaService } from '../billing/unihub-quota.service';
 import {
   AttachmentListQueryDto,
   AttachmentRenameConfirmDto,
@@ -29,32 +29,6 @@ import {
   ImportPageImagesDto,
 } from './attachment.dto';
 import { AttachmentService } from './attachment.service';
-
-function createSoftThrottleStream(bytesPerSecond: number): Transform {
-  let pendingTimer: NodeJS.Timeout | null = null;
-  const throttle = new Transform({
-    transform(chunk: Buffer, _encoding, callback) {
-      this.push(chunk);
-      const delayMs = Math.min(2000, Math.round((chunk.length / bytesPerSecond) * 1000));
-      if (delayMs <= 1) {
-        callback();
-        return;
-      }
-      pendingTimer = setTimeout(() => {
-        pendingTimer = null;
-        callback();
-      }, delayMs);
-    },
-    destroy(error, callback) {
-      if (pendingTimer) {
-        clearTimeout(pendingTimer);
-        pendingTimer = null;
-      }
-      callback(error);
-    },
-  });
-  return throttle;
-}
 
 function contentDisposition(displayName: string): string {
   const normalized = displayName.normalize('NFC');

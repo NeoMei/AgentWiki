@@ -620,10 +620,21 @@ export class SyncV3PushSessionService {
           spaceId, nameKey, id: { not: change.attachment.attachmentId },
         } });
         if (conflicting) throw this.error('ATTACHMENT_NAME_CONFLICT', 'Attachment path already exists');
+        const newSizeBytes = BigInt(change.attachment.sizeBytes);
+        const storageDeltaBytes = current && current.status === 'active'
+          ? (newSizeBytes > current.sizeBytes ? newSizeBytes - current.sizeBytes : 0n)
+          : newSizeBytes;
+        await this.quota?.assertCanUploadAttachmentChange(
+          spaceId,
+          newSizeBytes,
+          storageDeltaBytes,
+          principal.userId,
+          tx,
+        );
         const data = {
           displayName: filename, nameKey,
           contentHash: change.attachment.contentHash, storageKey: blob.storageKey,
-          mimeType: change.attachment.mimeType, sizeBytes: BigInt(change.attachment.sizeBytes),
+          mimeType: change.attachment.mimeType, sizeBytes: newSizeBytes,
           width: change.attachment.width, height: change.attachment.height,
           status: 'active', archivedAt: null,
           updatedAt: new Date(change.attachment.updatedAt),
