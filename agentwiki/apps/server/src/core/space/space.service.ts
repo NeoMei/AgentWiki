@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException } from '@nestjs/common';
+import { Injectable, NotFoundException, ConflictException, BadRequestException, ForbiddenException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { createHash } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
@@ -6,6 +6,7 @@ import { CreateSpaceDto, UpdateSpaceDto } from '../dto/space.dto';
 import { SpaceRevisionWriterService } from '../sync/space-revision-writer.service';
 import { AuthorizationService, type Principal } from '../authorization/authorization.service';
 import { supersedePendingPagePublicationsLocked } from '../../collaboration-workflows/page-publication-invalidation';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 
 export interface PaginatedResult<T> {
   data: T[];
@@ -72,6 +73,7 @@ export class SpaceService {
     private readonly prisma: PrismaService,
     private readonly revisionWriter: SpaceRevisionWriterService,
     private readonly authorization: AuthorizationService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   private slugify(text: string): string {
@@ -82,6 +84,7 @@ export class SpaceService {
   }
 
   async create(data: CreateSpaceDto, userId: string) {
+    await this.quota?.assertCanCreateSpace(userId);
     let slug = data.slug || (this.slugify(data.name) + '-' + Date.now().toString(36));
 
     const existing = await this.prisma.space.findUnique({ where: { slug } });

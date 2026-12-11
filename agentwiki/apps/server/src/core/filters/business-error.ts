@@ -130,6 +130,11 @@ const ERROR_CODE_MAP: Record<string, { status: HttpStatus; message: string }> = 
   COLLABORATION_REVIEWER_DENIED: { status: HttpStatus.FORBIDDEN, message: 'The human member is not an allowed reviewer' },
   COLLABORATION_REVIEW_TERMINATE_DENIED: { status: HttpStatus.FORBIDDEN, message: 'This review gate cannot terminate the run' },
   COLLABORATION_IDEMPOTENCY_MISMATCH: { status: HttpStatus.CONFLICT, message: 'Idempotency key was reused for another collaboration action' },
+  QUOTA_SPACE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Space count limit reached for your current plan' },
+  QUOTA_PAGE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Page count limit reached for your current plan' },
+  QUOTA_AGENT_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Agent credential limit reached for your current plan' },
+  QUOTA_STORAGE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Attachment storage limit reached for your current plan' },
+  QUOTA_FILE_SIZE_EXCEEDED: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: 'Attachment file size exceeds your current plan limit' },
 };
 
 function errorNameFor(status: HttpStatus): string {

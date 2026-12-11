@@ -9,6 +9,30 @@ const LazyBillingModal = lazy(() =>
 
 export type BillingModalTab = 'plans' | 'topup' | 'activity';
 
+export interface BillingQuotaSummary {
+  enforced: boolean;
+  tier: 'free' | 'plus' | 'pro' | 'enterprise';
+  tierName: string;
+  seatCount: number;
+  limits: {
+    maxSpaces: number | null;
+    maxPagesPerSpace: number | null;
+    maxTotalPages: number | null;
+    maxStorageMb: number | null;
+    maxFileMb: number | null;
+    maxBandwidthGb: number | null;
+    maxAgents: number | null;
+    historyDays: number | null;
+  };
+  usage: {
+    spacesCount: number;
+    totalPagesCount: number;
+    storageBytes: number;
+    storageMb: number;
+    agentsCount: number;
+  };
+}
+
 export interface BillingStoreSummary {
   authRequired?: boolean;
   account: { id: string; name: string; kind: 'personal' | 'enterprise'; canPurchase?: boolean } | null;
@@ -23,6 +47,7 @@ export interface BillingStoreSummary {
   creditPacks: any[];
   memberships: any[];
   activeSubscriptions: any[];
+  quota?: BillingQuotaSummary | null;
   providers: string[];
   orders: any[];
 }

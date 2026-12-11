@@ -178,7 +178,8 @@ export const BillingModal: React.FC<{
     };
   }, [activeTopup?.id, activeTopup?.status, token, needsUniHubAuth]);
 
-  const hasActiveMember = Boolean(store?.activeSubscriptions?.length);
+  const activeSub = store?.activeSubscriptions?.[0] || null;
+  const hasActiveMember = Boolean(activeSub);
   const currency = store?.currency || 'CNY';
 
   const getEffectivePriceMinor = (card: any): number => {
@@ -189,7 +190,7 @@ export const BillingModal: React.FC<{
     return Number(rule.priceMinor ?? card?.priceMinor ?? 0);
   };
 
-  const handleBuyCard = async (card: any) => {
+  const handleBuyCard = async (card: any, isUpgrade = false) => {
     if (!store?.versionId || buyingTier) return;
     setError('');
     setSuccessMsg('');
@@ -198,7 +199,7 @@ export const BillingModal: React.FC<{
     const walletMinor = Number(store.walletMinor || 0);
     const cardName = card.display?.name || card.name || card.tierId;
 
-    if (walletMinor < priceMinor) {
+    if (!isUpgrade && walletMinor < priceMinor) {
       const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
       setPendingCard(card);
       setAmountYuan(String(shortfallYuan));
@@ -220,6 +221,7 @@ export const BillingModal: React.FC<{
         tierId: card.tierId,
         quantity: 1,
         autoRenew: false,
+        ...(isUpgrade ? { upgrade: true } : {}),
         idempotencyKey,
       });
       checkoutIntentRef.current = null;
@@ -232,8 +234,8 @@ export const BillingModal: React.FC<{
       setPendingCard(null);
       setSuccessMsg(
         zh
-          ? `已成功开通「${cardName}」，AI 积分额度已实时生效！`
-          : `Purchased "${cardName}" successfully. Credits are active immediately!`,
+          ? `已成功${isUpgrade ? '升级至' : '开通'}「${cardName}」，套餐配额与 AI 积分已实时生效！`
+          : `${isUpgrade ? 'Upgraded to' : 'Purchased'} "${cardName}" successfully. Quotas and credits are active immediately!`,
       );
       setTab('plans');
     } catch (err: any) {
@@ -247,7 +249,8 @@ export const BillingModal: React.FC<{
         return;
       }
       if (code === 'WALLET_INSUFFICIENT_FUNDS') {
-        const shortfallYuan = Math.max(1, Math.ceil((priceMinor - walletMinor) / 100));
+        const neededMinor = Number(err?.response?.data?.details?.amountMinor ?? priceMinor);
+        const shortfallYuan = Math.max(1, Math.ceil((neededMinor - walletMinor) / 100));
         setPendingCard(card);
         setAmountYuan(String(shortfallYuan));
         setTab('topup');
@@ -411,13 +414,37 @@ export const BillingModal: React.FC<{
             <p className="text-xs text-gray-500">{zh ? '当前会员状态' : 'Membership'}</p>
             <p className="text-sm font-semibold text-gray-900 truncate max-w-[160px]">
               {hasActiveMember
-                ? store!.activeSubscriptions[0]?.name || (zh ? '专业版生效中' : 'Active Plan')
-                : zh ? '按量体验用户' : 'Free Tier'}
+                ? activeSub?.name || store?.quota?.tierName || (zh ? '会员生效中' : 'Active Plan')
+                : store?.quota?.tierName || (zh ? '免费体验版' : 'Free Tier')}
             </p>
           </div>
           <Crown size={20} className={hasActiveMember ? 'text-amber-500' : 'text-gray-300'} />
         </div>
       </div>
+
+      {/* Quota Usage Strip */}
+      {store?.quota ? (
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5 border-b border-gray-100 bg-white px-6 py-2.5 text-xs text-gray-600">
+          <span className="font-medium text-gray-800">{zh ? '当前配额用量：' : 'Plan Usage:'}</span>
+          <span>
+            Space <strong className="text-gray-900">{store.quota.usage.spacesCount}</strong> / {store.quota.limits.maxSpaces ?? (zh ? '不限' : '∞')}
+          </span>
+          <span>
+            {zh ? '总文章' : 'Pages'} <strong className="text-gray-900">{store.quota.usage.totalPagesCount}</strong> / {store.quota.limits.maxTotalPages ?? (zh ? '不限' : '∞')}
+          </span>
+          <span>
+            {zh ? '附件存储' : 'Storage'} <strong className="text-gray-900">{store.quota.usage.storageMb} MB</strong> / {store.quota.limits.maxStorageMb ? `${store.quota.limits.maxStorageMb} MB` : (zh ? '不限' : '∞')}
+          </span>
+          <span>
+            Agent <strong className="text-gray-900">{store.quota.usage.agentsCount}</strong> / {store.quota.limits.maxAgents ?? (zh ? '不限' : '∞')}
+          </span>
+          {store.quota.limits.maxBandwidthGb ? (
+            <span>
+              {zh ? '月流量保障' : 'Bandwidth'} <strong className="text-gray-900">{store.quota.limits.maxBandwidthGb} GB</strong>/{zh ? '月' : 'mo'}
+            </span>
+          ) : null}
+        </div>
+      ) : null}
 
       {/* Tabs */}
       <div className="flex gap-2 border-b border-gray-200 bg-white px-6 pt-3">
@@ -488,11 +515,35 @@ export const BillingModal: React.FC<{
                     const priceMinor = getEffectivePriceMinor(card);
                     const totalCredits = Number(card.rule?.baseCredits || 0) + Number(card.rule?.bonusCredits || 0);
                     const isYearly = card.rule?.billingCycle === 'yearly';
+                    const isPro = String(card.tierId || '').startsWith('pro_');
+                    const isCurrentPlan = Boolean(activeSub && activeSub.tierId === card.tierId);
+                    const activeRank = Number(activeSub?.tierRank || 0);
+                    const cardRank = Number(card.tierRank || 0);
+                    const canUpgrade = Boolean(
+                      activeSub && !isCurrentPlan && store.account?.kind !== 'enterprise' && cardRank > activeRank,
+                    );
+                    const isLowerPlan = Boolean(
+                      activeSub && !isCurrentPlan && store.account?.kind !== 'enterprise' && cardRank <= activeRank,
+                    );
                     return (
-                      <div key={card.tierId} className="flex flex-col justify-between rounded-xl border border-blue-200 bg-blue-50/30 p-4">
+                      <div
+                        key={card.tierId}
+                        className={`flex flex-col justify-between rounded-xl border p-4 ${
+                          isPro
+                            ? 'border-blue-400 bg-blue-50/50 ring-1 ring-blue-200'
+                            : 'border-blue-200 bg-blue-50/25'
+                        }`}
+                      >
                         <div>
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-gray-900">{card.display?.name || card.tierId}</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-bold text-gray-900">{card.display?.name || card.tierId}</span>
+                              {isPro ? (
+                                <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-semibold text-amber-800">
+                                  {zh ? '主推' : 'Popular'}
+                                </span>
+                              ) : null}
+                            </div>
                             <span className="rounded-full bg-blue-100 px-2.5 py-0.5 text-xs font-medium text-blue-700">
                               {isYearly ? (zh ? '年付省更多' : 'Yearly') : (zh ? '月付灵活' : 'Monthly')}
                             </span>
@@ -517,13 +568,23 @@ export const BillingModal: React.FC<{
                         </div>
                         <button
                           type="button"
-                          disabled={Boolean(buyingTier)}
-                          onClick={() => void handleBuyCard(card)}
-                          className="mt-4 w-full rounded-lg bg-blue-600 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
+                          disabled={Boolean(buyingTier) || isCurrentPlan || isLowerPlan}
+                          onClick={() => void handleBuyCard(card, canUpgrade)}
+                          className={`mt-4 w-full rounded-lg py-2 text-sm font-medium transition disabled:opacity-50 ${
+                            isCurrentPlan || isLowerPlan
+                              ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
+                              : 'bg-blue-600 text-white hover:bg-blue-700'
+                          }`}
                         >
                           {buyingTier === card.tierId
-                            ? (zh ? '开通中…' : 'Activating...')
-                            : (zh ? '立即开通' : 'Subscribe')}
+                            ? (zh ? (canUpgrade ? '升级中…' : '开通中…') : (canUpgrade ? 'Upgrading...' : 'Activating...'))
+                            : isCurrentPlan
+                              ? (zh ? '当前生效中' : 'Current Plan')
+                              : isLowerPlan
+                                ? (zh ? '已享更高档位' : 'Lower Tier')
+                                : canUpgrade
+                                  ? (zh ? '立即升级（差价折算）' : 'Upgrade Now')
+                                  : (zh ? '立即开通' : 'Subscribe')}
                         </button>
                       </div>
                     );
@@ -627,7 +688,7 @@ export const BillingModal: React.FC<{
                   {zh ? '充值金额（元）' : 'Top-up Amount (CNY)'}
                 </label>
                 <div className="grid grid-cols-4 gap-2 mb-2">
-                  {['10', '39', '99', '199'].map((preset) => (
+                  {['15', '39', '89', '198'].map((preset) => (
                     <button
                       key={preset}
                       type="button"

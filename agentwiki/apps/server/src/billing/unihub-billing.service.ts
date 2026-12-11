@@ -1,9 +1,10 @@
-import { Injectable, OnModuleInit } from '@nestjs/common';
+import { Injectable, OnModuleInit, Optional } from '@nestjs/common';
 import { randomUUID } from 'node:crypto';
 import { SeamlessUniHubAuthService } from '../core/auth/unihub/seamless-unihub-auth.service';
 import { SeamlessUniHubClient } from '../core/auth/unihub/seamless-unihub-client';
 import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service';
 import { UniHubBillingException, UniHubManagedKeyService } from './unihub-managed-key.service';
+import { UniHubQuotaService } from './unihub-quota.service';
 
 export function formatUnitsToCredits(unitsStr?: string | number | null): number {
   try {
@@ -23,6 +24,7 @@ export class UniHubBillingService implements OnModuleInit {
     private readonly sessions: UniHubSessionService,
     private readonly managedKeys: UniHubManagedKeyService,
     private readonly seamlessAuth: SeamlessUniHubAuthService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   onModuleInit() {
@@ -125,6 +127,13 @@ export class UniHubBillingService implements OnModuleInit {
     const heldCredits = formatUnitsToCredits(d.credits?.heldUnits);
     const walletMinor = Number(d.wallet?.availableMinor || 0);
     const cards: any[] = Array.isArray(d.catalog?.cards) ? d.catalog.cards : [];
+    const activeSubscriptions = Array.isArray(d.memberships)
+      ? d.memberships.filter((m: any) => m.current)
+      : [];
+    const quotaState = this.quota?.primeFromActiveSubscriptions(localUserId, activeSubscriptions);
+    const quotaSummary = this.quota
+      ? await this.quota.getQuotaSummary(localUserId, unihubSid, quotaState).catch(() => null)
+      : null;
 
     return {
       authRequired: false,
@@ -139,10 +148,18 @@ export class UniHubBillingService implements OnModuleInit {
       walletFrozen: Boolean(d.wallet?.frozenReason || Number(d.wallet?.arrearsMinor || 0) > 0),
       creditPacks: cards.filter((c) => c.productType === 'credit_pack'),
       memberships: cards.filter((c) => c.productType === 'membership'),
-      activeSubscriptions: Array.isArray(d.memberships) ? d.memberships.filter((m: any) => m.current) : [],
+      activeSubscriptions,
+      quota: quotaSummary,
       providers: Array.isArray(d.providers) && d.providers.length ? d.providers : ['wechat', 'alipay'],
       orders: Array.isArray(d.orders) ? d.orders.slice(0, 20) : [],
     };
+  }
+
+  async getQuotaSummary(localUserId: string, unihubSid?: string) {
+    if (!this.quota) {
+      return null;
+    }
+    return this.quota.getQuotaSummary(localUserId, unihubSid);
   }
 
   async createTopup(
@@ -198,21 +215,62 @@ export class UniHubBillingService implements OnModuleInit {
   async checkoutProduct(
     localUserId: string,
     unihubSid: string | undefined,
-    input: { versionId: string; tierId: string; quantity?: number; autoRenew?: boolean; idempotencyKey?: string },
+    input: { versionId: string; tierId: string; quantity?: number; autoRenew?: boolean; upgrade?: boolean; idempotencyKey?: string },
   ) {
     if (!input.versionId || !input.tierId) {
       throw new UniHubBillingException('请选择有效的套餐或积分包', 400, 'INVALID_CHECKOUT');
     }
-    const res = await this.callDevice<any>('/api/device/checkout', localUserId, unihubSid, {
-      method: 'POST',
-      body: {
-        versionId: input.versionId,
-        tierId: input.tierId,
-        quantity: Math.max(1, Math.floor(Number(input.quantity) || 1)),
-        autoRenew: Boolean(input.autoRenew),
-        idempotencyKey: input.idempotencyKey || randomUUID(),
-      },
-    });
+    const idempotencyKey = input.idempotencyKey || randomUUID();
+    const quantity = Math.max(1, Math.floor(Number(input.quantity) || 1));
+    const autoRenew = Boolean(input.autoRenew);
+
+    const runUpgrade = async () => {
+      const quoteRes = await this.callDevice<any>('/api/device/checkout', localUserId, unihubSid, {
+        method: 'POST',
+        body: {
+          operation: 'quote',
+          versionId: input.versionId,
+          tierId: input.tierId,
+          autoRenew,
+        },
+      });
+      if (!quoteRes.ok || !quoteRes.data?.quote) {
+        return quoteRes;
+      }
+      const { oldSubscriptionId, estimatedReturnMinor } = quoteRes.data.quote;
+      return this.callDevice<any>('/api/device/checkout', localUserId, unihubSid, {
+        method: 'POST',
+        body: {
+          versionId: input.versionId,
+          tierId: input.tierId,
+          quantity: 1,
+          autoRenew,
+          idempotencyKey,
+          upgrade: {
+            oldSubscriptionId,
+            estimatedReturnMinor,
+          },
+        },
+      });
+    };
+
+    let res = input.upgrade
+      ? await runUpgrade()
+      : await this.callDevice<any>('/api/device/checkout', localUserId, unihubSid, {
+          method: 'POST',
+          body: {
+            versionId: input.versionId,
+            tierId: input.tierId,
+            quantity,
+            autoRenew,
+            idempotencyKey,
+          },
+        });
+
+    if (!res.ok && !input.upgrade && String(res.data?.error || '') === 'subscription_active') {
+      res = await runUpgrade();
+    }
+
     if (!res.ok) {
       const code = String(res.data?.error || '');
       if (res.status === 402 || code === 'insufficient_funds') {
@@ -227,6 +285,8 @@ export class UniHubBillingService implements OnModuleInit {
         offer_changed: '套餐价格或版本已更新，请刷新后重试',
         membership_required: '该积分包仅限有效会员加购，请先开通会员或选择通用积分包',
         purchase_forbidden: '当前企业成员无采购权限，请联系企业管理员购买',
+        upgrade_not_allowed: '当前仅支持升级至更高档位或由月付升级为年付',
+        subscription_active: '当前已有生效中的会员套餐，如需切换更高档位请直接选择更高套餐升级',
       };
       throw new UniHubBillingException(
         messages[code] || '购买失败，请稍后重试',
@@ -235,6 +295,9 @@ export class UniHubBillingService implements OnModuleInit {
         res.data,
       );
     }
+
+    // Invalidate quota cache immediately so newly purchased tier limits take effect right away.
+    this.quota?.invalidateUser(localUserId);
 
     // Ensure managed key is ready after purchase (e.g., when enterprise seat becomes active).
     void this.managedKeys.ensureManagedApiKeyForUser(localUserId, { unihubSid }).catch(() => undefined);

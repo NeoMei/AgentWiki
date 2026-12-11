@@ -1,0 +1,186 @@
+import { BusinessException } from '../core/filters/business-error';
+import {
+  DEFAULT_TIER_LIMITS,
+  UniHubQuotaService,
+  resolveQuotaFromSubscription,
+} from './unihub-quota.service';
+
+function makeMocks(overrides: {
+  enabled?: boolean;
+  accessToken?: string | null;
+  storeResponse?: { ok: boolean; status: number; data: any };
+  spacesCount?: number;
+  spacePagesCount?: number;
+  totalPagesCount?: number;
+  storageBytes?: bigint;
+  agentsCount?: number;
+} = {}) {
+  const {
+    enabled = true,
+    accessToken = 'uh_bearer_1',
+    storeResponse = { ok: true, status: 200, data: { memberships: [] } },
+    spacesCount = 0,
+    spacePagesCount = 0,
+    totalPagesCount = 0,
+    storageBytes = 0n,
+    agentsCount = 0,
+  } = overrides;
+
+  const prisma: any = {
+    spaceMember: {
+      count: jest.fn(async () => spacesCount),
+      findFirst: jest.fn(async () => ({ userId: 'owner-1' })),
+      findMany: jest.fn(async () => Array.from({ length: Math.max(1, spacesCount) }, (_, i) => ({ spaceId: `space-${i + 1}` }))),
+    },
+    page: {
+      count: jest.fn(async (args: any) => (args?.where?.spaceId?.in ? totalPagesCount : spacePagesCount)),
+    },
+    spaceAttachment: {
+      aggregate: jest.fn(async () => ({ _sum: { sizeBytes: storageBytes } })),
+    },
+    agent: {
+      count: jest.fn(async () => agentsCount),
+    },
+  };
+
+  const client: any = {
+    enabled,
+    request: jest.fn(async () => storeResponse),
+  };
+
+  const sessions: any = {
+    readSeamlessSession: jest.fn(async () => (accessToken ? { accessToken } : null)),
+    readActiveSeamlessSessionForUser: jest.fn(async () => (accessToken ? { session: { accessToken } } : null)),
+  };
+
+  const service = new UniHubQuotaService(prisma, client, sessions);
+  return { service, prisma, client, sessions };
+}
+
+describe('UniHubQuotaService', () => {
+  it('parses entitlementKeys for Plus, Pro, and seat-scaled Enterprise plans', () => {
+    const plus = resolveQuotaFromSubscription({
+      tierId: 'plus_monthly',
+      seatCount: 1,
+      entitlementKeys: [
+        'tier=plus',
+        'quota:max_spaces=8',
+        'quota:max_pages_per_space=1000',
+        'quota:max_total_pages=4000',
+        'quota:max_storage_mb=1024',
+        'quota:max_file_mb=10',
+        'quota:max_bandwidth_gb=10',
+        'quota:max_agents=5',
+        'quota:history_days=90',
+      ],
+    });
+    expect(plus.tier).toBe('plus');
+    expect(plus.limits).toEqual(DEFAULT_TIER_LIMITS.plus);
+
+    const ent = resolveQuotaFromSubscription({
+      tierId: 'ent_seat_monthly',
+      seatCount: 3,
+      entitlementKeys: [
+        'tier=enterprise',
+        'quota:max_spaces=unlimited',
+        'quota:max_pages_per_space=unlimited',
+        'quota:max_total_pages=unlimited',
+        'quota:max_storage_mb_per_seat=10240',
+        'quota:max_file_mb=50',
+        'quota:max_bandwidth_gb_per_seat=50',
+        'quota:max_agents=unlimited',
+        'quota:history_days=unlimited',
+      ],
+    });
+    expect(ent.tier).toBe('enterprise');
+    expect(ent.limits.maxSpaces).toBeNull();
+    expect(ent.limits.maxStorageMb).toBe(30720);
+    expect(ent.limits.maxBandwidthGb).toBe(150);
+
+    // Legacy subscription without entitlementKeys falls back cleanly by tierId
+    const legacyPro = resolveQuotaFromSubscription({ tierId: 'pro_yearly', entitlementKeys: [] });
+    expect(legacyPro.tier).toBe('pro');
+    expect(legacyPro.limits).toEqual(DEFAULT_TIER_LIMITS.pro);
+  });
+
+  it('enforces Free space, page, agent, file size, and storage quotas', async () => {
+    const spaceHit = makeMocks({ spacesCount: 2 });
+    await expect(spaceHit.service.assertCanCreateSpace('owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_SPACE_LIMIT_EXCEEDED',
+    });
+
+    const pageHit = makeMocks({ spacePagesCount: 100, totalPagesCount: 100 });
+    await expect(pageHit.service.assertCanCreatePages('space-1', 1, 'owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_PAGE_LIMIT_EXCEEDED',
+    });
+
+    const totalPageHit = makeMocks({ spacePagesCount: 50, totalPagesCount: 200 });
+    await expect(totalPageHit.service.assertCanCreatePages('space-1', 1, 'owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_PAGE_LIMIT_EXCEEDED',
+    });
+
+    const agentHit = makeMocks({ agentsCount: 1 });
+    await expect(agentHit.service.assertCanCreateAgent('owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_AGENT_LIMIT_EXCEEDED',
+    });
+
+    const fileTooBig = makeMocks({ storageBytes: 0n });
+    await expect(fileTooBig.service.assertCanUploadAttachment('space-1', 6 * 1024 * 1024, 'owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_FILE_SIZE_EXCEEDED',
+    });
+
+    const storageFull = makeMocks({ storageBytes: BigInt(99 * 1024 * 1024) });
+    await expect(storageFull.service.assertCanUploadAttachment('space-1', 2 * 1024 * 1024, 'owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_STORAGE_LIMIT_EXCEEDED',
+    });
+  });
+
+  it('allows higher usage for active Plus/Pro subscribers and bypasses when seamless is disabled', async () => {
+    const plusMock = makeMocks({
+      spacesCount: 5,
+      spacePagesCount: 400,
+      totalPagesCount: 1200,
+      agentsCount: 3,
+      storageBytes: BigInt(500 * 1024 * 1024),
+      storeResponse: {
+        ok: true,
+        status: 200,
+        data: {
+          memberships: [
+            {
+              tierId: 'plus_monthly',
+              tierRank: 40,
+              current: true,
+              entitlementKeys: [
+                'tier=plus',
+                'quota:max_spaces=8',
+                'quota:max_pages_per_space=1000',
+                'quota:max_total_pages=4000',
+                'quota:max_storage_mb=1024',
+                'quota:max_file_mb=10',
+                'quota:max_agents=5',
+              ],
+            },
+          ],
+        },
+      },
+    });
+
+    await expect(plusMock.service.assertCanCreateSpace('owner-1')).resolves.toBeUndefined();
+    await expect(plusMock.service.assertCanCreatePages('space-1', 1, 'owner-1')).resolves.toBeUndefined();
+    await expect(plusMock.service.assertCanCreateAgent('owner-1')).resolves.toBeUndefined();
+    await expect(plusMock.service.assertCanUploadAttachment('space-1', 8 * 1024 * 1024, 'owner-1')).resolves.toBeUndefined();
+
+    // Disabled seamless mode never blocks self-hosted deployments
+    const selfHosted = makeMocks({ enabled: false, spacesCount: 99 });
+    await expect(selfHosted.service.assertCanCreateSpace('owner-1')).resolves.toBeUndefined();
+  });
+
+  it('fails open on transient UniHub 5xx when no cache exists', async () => {
+    const flaky = makeMocks({
+      spacesCount: 5,
+      storeResponse: { ok: false, status: 503, data: null },
+    });
+    await expect(flaky.service.assertCanCreateSpace('owner-1')).resolves.toBeUndefined();
+  });
+});

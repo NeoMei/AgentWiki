@@ -1,6 +1,8 @@
 import axios from 'axios';
 import { unauthorizedRedirect } from '../features/auth/unauthorizedRedirect';
 
+const OPEN_BILLING_MODAL_EVENT = 'agentwiki:open-billing-modal';
+
 declare module 'axios' {
   interface AxiosRequestConfig {
     authSessionToken?: string | null;
@@ -88,6 +90,23 @@ api.interceptors.response.use(
         window.dispatchEvent(new StorageEvent('storage', { key: authSessionKey, storageArea: localStorage }));
         window.location.href = redirect;
       }
+    }
+    const businessCode = typeof error.response?.data?.code === 'string' ? error.response.data.code : '';
+    if (
+      (error.response?.status === 403 || error.response?.status === 413)
+      && businessCode.startsWith('QUOTA_')
+      && typeof window !== 'undefined'
+    ) {
+      window.dispatchEvent(
+        new CustomEvent(OPEN_BILLING_MODAL_EVENT, {
+          detail: {
+            tab: 'plans',
+            hint: typeof error.response?.data?.message === 'string'
+              ? error.response.data.message
+              : '当前套餐配额已达上限，升级后即可继续使用',
+          },
+        }),
+      );
     }
     return Promise.reject(error);
   }

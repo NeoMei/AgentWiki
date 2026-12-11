@@ -37,6 +37,10 @@ class CheckoutProductDto {
   autoRenew?: boolean;
 
   @IsOptional()
+  @IsBoolean()
+  upgrade?: boolean;
+
+  @IsOptional()
   @IsString()
   @Matches(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i)
   idempotencyKey?: string;
@@ -61,6 +65,12 @@ export class UniHubBillingController {
   @Header('Cache-Control', 'no-store')
   async store(@CurrentPrincipal() principal: AuthenticatedPrincipal) {
     return this.billing.getStoreSummary(principal.userId, principal.unihubSid);
+  }
+
+  @Get('quota')
+  @Header('Cache-Control', 'no-store')
+  async quota(@CurrentPrincipal() principal: AuthenticatedPrincipal) {
+    return this.billing.getQuotaSummary(principal.userId, principal.unihubSid);
   }
 
   @Post('topups')

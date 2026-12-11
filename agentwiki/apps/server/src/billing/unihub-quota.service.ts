@@ -1,0 +1,539 @@
+import { Injectable } from '@nestjs/common';
+import { SpaceAttachmentStatus } from '@prisma/client';
+import { SeamlessUniHubClient } from '../core/auth/unihub/seamless-unihub-client';
+import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service';
+import { BusinessException } from '../core/filters/business-error';
+import { PrismaService } from '../database/prisma.service';
+
+export type PlanTier = 'free' | 'plus' | 'pro' | 'enterprise';
+
+export interface AccountQuotaLimits {
+  maxSpaces: number | null;
+  maxPagesPerSpace: number | null;
+  maxTotalPages: number | null;
+  maxStorageMb: number | null;
+  maxFileMb: number | null;
+  maxBandwidthGb: number | null;
+  maxAgents: number | null;
+  historyDays: number | null;
+}
+
+export interface AccountQuotaUsage {
+  spacesCount: number;
+  totalPagesCount: number;
+  storageBytes: number;
+  storageMb: number;
+  agentsCount: number;
+}
+
+export interface AccountQuotaSummary {
+  enforced: boolean;
+  tier: PlanTier;
+  tierName: string;
+  seatCount: number;
+  limits: AccountQuotaLimits;
+  usage: AccountQuotaUsage;
+}
+
+export interface ActiveSubscriptionEntitlementSource {
+  tierId?: string | null;
+  tierRank?: number | null;
+  seatCount?: number | null;
+  name?: string | null;
+  current?: boolean;
+  entitlementKeys?: unknown;
+}
+
+const MIB = 1024 * 1024;
+const QUOTA_CACHE_TTL_MS = 60_000;
+
+export const TIER_DISPLAY_NAMES: Record<PlanTier, string> = {
+  free: '免费体验版',
+  plus: '天枢 Plus',
+  pro: '天枢 Pro',
+  enterprise: '企业协作版',
+};
+
+export const DEFAULT_TIER_LIMITS: Record<PlanTier, AccountQuotaLimits> = {
+  free: {
+    maxSpaces: 2,
+    maxPagesPerSpace: 100,
+    maxTotalPages: 200,
+    maxStorageMb: 100,
+    maxFileMb: 5,
+    maxBandwidthGb: 1,
+    maxAgents: 1,
+    historyDays: 7,
+  },
+  plus: {
+    maxSpaces: 8,
+    maxPagesPerSpace: 1000,
+    maxTotalPages: 4000,
+    maxStorageMb: 1024,
+    maxFileMb: 10,
+    maxBandwidthGb: 10,
+    maxAgents: 5,
+    historyDays: 90,
+  },
+  pro: {
+    maxSpaces: 30,
+    maxPagesPerSpace: 5000,
+    maxTotalPages: null,
+    maxStorageMb: 5120,
+    maxFileMb: 25,
+    maxBandwidthGb: 30,
+    maxAgents: 20,
+    historyDays: null,
+  },
+  enterprise: {
+    maxSpaces: null,
+    maxPagesPerSpace: null,
+    maxTotalPages: null,
+    maxStorageMb: 10240,
+    maxFileMb: 50,
+    maxBandwidthGb: 50,
+    maxAgents: null,
+    historyDays: null,
+  },
+};
+
+const UNLIMITED_LIMITS: AccountQuotaLimits = {
+  maxSpaces: null,
+  maxPagesPerSpace: null,
+  maxTotalPages: null,
+  maxStorageMb: null,
+  maxFileMb: null,
+  maxBandwidthGb: null,
+  maxAgents: null,
+  historyDays: null,
+};
+
+function parseQuotaNumeric(raw: string | undefined): number | null | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim().toLowerCase();
+  if (trimmed === 'unlimited' || trimmed === 'inf' || trimmed === 'none') return null;
+  if (/^\d+$/.test(trimmed)) return Number(trimmed);
+  return undefined;
+}
+
+export function inferTierFromTierId(tierId?: string | null): PlanTier {
+  const value = String(tierId || '').trim().toLowerCase();
+  if (!value) return 'free';
+  if (value.startsWith('ent_') || value.includes('enterprise')) return 'enterprise';
+  if (value.startsWith('pro_') || value === 'pro') return 'pro';
+  if (value.startsWith('plus_') || value === 'plus') return 'plus';
+  return 'free';
+}
+
+export function resolveQuotaFromSubscription(
+  activeSub?: ActiveSubscriptionEntitlementSource | null,
+): { tier: PlanTier; tierName: string; seatCount: number; limits: AccountQuotaLimits } {
+  if (!activeSub) {
+    return {
+      tier: 'free',
+      tierName: TIER_DISPLAY_NAMES.free,
+      seatCount: 1,
+      limits: { ...DEFAULT_TIER_LIMITS.free },
+    };
+  }
+
+  const kv = new Map<string, string>();
+  if (Array.isArray(activeSub.entitlementKeys)) {
+    for (const entry of activeSub.entitlementKeys) {
+      if (typeof entry !== 'string') continue;
+      const idx = entry.indexOf('=');
+      if (idx <= 0) continue;
+      kv.set(entry.slice(0, idx).trim(), entry.slice(idx + 1).trim());
+    }
+  }
+
+  const rawTier = kv.get('tier')?.toLowerCase();
+  const tier: PlanTier =
+    rawTier === 'free' || rawTier === 'plus' || rawTier === 'pro' || rawTier === 'enterprise'
+      ? rawTier
+      : inferTierFromTierId(activeSub.tierId);
+  const seatCount = Math.max(1, Math.floor(Number(activeSub.seatCount) || 1));
+
+  const base = { ...DEFAULT_TIER_LIMITS[tier] };
+  const apply = (key: string, target: keyof AccountQuotaLimits, scaleBySeats = false) => {
+    const parsed = parseQuotaNumeric(kv.get(key));
+    if (parsed !== undefined) {
+      base[target] = parsed === null ? null : (scaleBySeats ? parsed * seatCount : parsed);
+    }
+  };
+
+  apply('quota:max_spaces', 'maxSpaces');
+  apply('quota:max_pages_per_space', 'maxPagesPerSpace');
+  apply('quota:max_total_pages', 'maxTotalPages');
+  apply('quota:max_storage_mb', 'maxStorageMb');
+  apply('quota:max_storage_mb_per_seat', 'maxStorageMb', true);
+  apply('quota:max_file_mb', 'maxFileMb');
+  apply('quota:max_bandwidth_gb', 'maxBandwidthGb');
+  apply('quota:max_bandwidth_gb_per_seat', 'maxBandwidthGb', true);
+  apply('quota:max_agents', 'maxAgents');
+  apply('quota:history_days', 'historyDays');
+
+  if (tier === 'enterprise' && !kv.has('quota:max_storage_mb') && !kv.has('quota:max_storage_mb_per_seat')) {
+    base.maxStorageMb = (DEFAULT_TIER_LIMITS.enterprise.maxStorageMb ?? 10240) * seatCount;
+  }
+  if (tier === 'enterprise' && !kv.has('quota:max_bandwidth_gb') && !kv.has('quota:max_bandwidth_gb_per_seat')) {
+    base.maxBandwidthGb = (DEFAULT_TIER_LIMITS.enterprise.maxBandwidthGb ?? 50) * seatCount;
+  }
+
+  return {
+    tier,
+    tierName: TIER_DISPLAY_NAMES[tier],
+    seatCount,
+    limits: base,
+  };
+}
+
+interface ResolvedQuotaState {
+  enforced: boolean;
+  tier: PlanTier;
+  tierName: string;
+  seatCount: number;
+  limits: AccountQuotaLimits;
+  expiresAt: number;
+}
+
+@Injectable()
+export class UniHubQuotaService {
+  private readonly cache = new Map<string, ResolvedQuotaState>();
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly client: SeamlessUniHubClient,
+    private readonly sessions: UniHubSessionService,
+  ) {}
+
+  invalidateUser(userId: string) {
+    this.cache.delete(userId);
+  }
+
+  primeFromActiveSubscriptions(
+    userId: string,
+    activeSubscriptions: ActiveSubscriptionEntitlementSource[],
+  ): ResolvedQuotaState {
+    if (!this.client.enabled) {
+      return {
+        enforced: false,
+        tier: 'enterprise',
+        tierName: '自托管模式',
+        seatCount: 1,
+        limits: { ...UNLIMITED_LIMITS },
+        expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      };
+    }
+    const primary = this.pickHighestSubscription(activeSubscriptions);
+    const resolved = resolveQuotaFromSubscription(primary);
+    const state: ResolvedQuotaState = {
+      enforced: true,
+      ...resolved,
+      expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+    };
+    this.cache.set(userId, state);
+    return state;
+  }
+
+  private pickHighestSubscription(
+    subscriptions: ActiveSubscriptionEntitlementSource[],
+  ): ActiveSubscriptionEntitlementSource | null {
+    const active = subscriptions.filter((sub) => sub && sub.current !== false);
+    if (active.length === 0) return null;
+    return active.sort((a, b) => Number(b.tierRank || 0) - Number(a.tierRank || 0))[0];
+  }
+
+  async resolveQuotaForUser(userId: string, unihubSid?: string): Promise<ResolvedQuotaState> {
+    if (!this.client.enabled) {
+      return {
+        enforced: false,
+        tier: 'enterprise',
+        tierName: '自托管模式',
+        seatCount: 1,
+        limits: { ...UNLIMITED_LIMITS },
+        expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      };
+    }
+
+    const cached = this.cache.get(userId);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached;
+    }
+
+    try {
+      const session = unihubSid
+        ? await this.sessions.readSeamlessSession(unihubSid, userId)
+        : (await this.sessions.readActiveSeamlessSessionForUser(userId))?.session ?? null;
+
+      if (!session?.accessToken) {
+        return this.primeFromActiveSubscriptions(userId, []);
+      }
+
+      const res = await this.client.request<{ memberships?: ActiveSubscriptionEntitlementSource[] }>(
+        '/api/device/store',
+        { method: 'GET', bearer: session.accessToken, timeoutMs: 5_000 },
+      );
+
+      if (res.status === 401) {
+        return this.primeFromActiveSubscriptions(userId, []);
+      }
+      if (!res.ok || !res.data) {
+        if (cached) return cached;
+        return {
+          enforced: false,
+          tier: 'free',
+          tierName: TIER_DISPLAY_NAMES.free,
+          seatCount: 1,
+          limits: { ...UNLIMITED_LIMITS },
+          expiresAt: Date.now() + 10_000,
+        };
+      }
+
+      const memberships = Array.isArray(res.data.memberships) ? res.data.memberships : [];
+      return this.primeFromActiveSubscriptions(
+        userId,
+        memberships.filter((m) => m.current),
+      );
+    } catch {
+      if (cached) return cached;
+      return {
+        enforced: false,
+        tier: 'free',
+        tierName: TIER_DISPLAY_NAMES.free,
+        seatCount: 1,
+        limits: { ...UNLIMITED_LIMITS },
+        expiresAt: Date.now() + 10_000,
+      };
+    }
+  }
+
+  async getOwnerUsage(userId: string): Promise<AccountQuotaUsage> {
+    const ownedSpaceRows = await this.prisma.spaceMember.findMany({
+      where: { userId, role: 'owner', space: { deletedAt: null } },
+      select: { spaceId: true },
+    });
+    const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
+
+    const [totalPagesCount, storageAgg, agentsCount] = await Promise.all([
+      ownedSpaceIds.length > 0
+        ? this.prisma.page.count({
+            where: { spaceId: { in: ownedSpaceIds }, deletedAt: null },
+          })
+        : Promise.resolve(0),
+      ownedSpaceIds.length > 0
+        ? this.prisma.spaceAttachment.aggregate({
+            where: { spaceId: { in: ownedSpaceIds }, status: SpaceAttachmentStatus.active },
+            _sum: { sizeBytes: true },
+          })
+        : Promise.resolve({ _sum: { sizeBytes: 0n } }),
+      this.prisma.agent.count({
+        where: { ownerId: userId, revokedAt: null, status: { not: 'archived' } },
+      }),
+    ]);
+
+    const storageBytes = Number(storageAgg._sum.sizeBytes ?? 0n);
+    return {
+      spacesCount: ownedSpaceIds.length,
+      totalPagesCount,
+      storageBytes,
+      storageMb: Number((storageBytes / MIB).toFixed(2)),
+      agentsCount,
+    };
+  }
+
+  async getQuotaSummary(
+    userId: string,
+    unihubSid?: string,
+    preResolved?: ResolvedQuotaState,
+  ): Promise<AccountQuotaSummary> {
+    const state = preResolved ?? (await this.resolveQuotaForUser(userId, unihubSid));
+    const usage = await this.getOwnerUsage(userId);
+    return {
+      enforced: state.enforced,
+      tier: state.tier,
+      tierName: state.tierName,
+      seatCount: state.seatCount,
+      limits: state.limits,
+      usage,
+    };
+  }
+
+  private async resolveSpaceOwnerId(spaceId: string, fallbackUserId?: string): Promise<string | null> {
+    const owner = await this.prisma.spaceMember.findFirst({
+      where: { spaceId, role: 'owner' },
+      orderBy: { createdAt: 'asc' },
+      select: { userId: true },
+    });
+    return owner?.userId ?? fallbackUserId ?? null;
+  }
+
+  async assertCanCreateSpace(userId: string, unihubSid?: string): Promise<void> {
+    if (!this.client.enabled) return;
+    const state = await this.resolveQuotaForUser(userId, unihubSid);
+    if (!state.enforced || state.limits.maxSpaces === null) return;
+
+    const currentSpaces = await this.prisma.spaceMember.count({
+      where: { userId, role: 'owner', space: { deletedAt: null } },
+    });
+    if (currentSpaces >= state.limits.maxSpaces) {
+      throw new BusinessException(
+        'QUOTA_SPACE_LIMIT_EXCEEDED',
+        `当前方案（${state.tierName}）最多可创建 ${state.limits.maxSpaces} 个 Space（当前已有 ${currentSpaces} 个），请升级套餐后继续创建`,
+        {
+          tier: state.tier,
+          tierName: state.tierName,
+          resource: 'spaces',
+          current: currentSpaces,
+          limit: state.limits.maxSpaces,
+          upgradeRequired: true,
+        },
+      );
+    }
+  }
+
+  async assertCanCreatePages(spaceId: string, deltaCount = 1, actingUserId?: string): Promise<void> {
+    if (!this.client.enabled || deltaCount <= 0) return;
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    if (!ownerId) return;
+
+    const state = await this.resolveQuotaForUser(ownerId);
+    if (!state.enforced) return;
+
+    if (state.limits.maxPagesPerSpace !== null) {
+      const spacePages = await this.prisma.page.count({
+        where: { spaceId, deletedAt: null },
+      });
+      if (spacePages + deltaCount > state.limits.maxPagesPerSpace) {
+        throw new BusinessException(
+          'QUOTA_PAGE_LIMIT_EXCEEDED',
+          `当前方案（${state.tierName}）单个 Space 最多支持 ${state.limits.maxPagesPerSpace} 篇文章（当前已有 ${spacePages} 篇），请升级套餐或清理后继续`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'pages_per_space',
+            current: spacePages,
+            requested: deltaCount,
+            limit: state.limits.maxPagesPerSpace,
+            upgradeRequired: true,
+          },
+        );
+      }
+    }
+
+    if (state.limits.maxTotalPages !== null) {
+      const ownedSpaceRows = await this.prisma.spaceMember.findMany({
+        where: { userId: ownerId, role: 'owner', space: { deletedAt: null } },
+        select: { spaceId: true },
+      });
+      const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
+      const totalPages = ownedSpaceIds.length > 0
+        ? await this.prisma.page.count({
+            where: { spaceId: { in: ownedSpaceIds }, deletedAt: null },
+          })
+        : 0;
+      if (totalPages + deltaCount > state.limits.maxTotalPages) {
+        throw new BusinessException(
+          'QUOTA_PAGE_LIMIT_EXCEEDED',
+          `当前方案（${state.tierName}）总计最多支持 ${state.limits.maxTotalPages} 篇文章（当前已有 ${totalPages} 篇），请升级套餐后继续`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'total_pages',
+            current: totalPages,
+            requested: deltaCount,
+            limit: state.limits.maxTotalPages,
+            upgradeRequired: true,
+          },
+        );
+      }
+    }
+  }
+
+  async assertCanCreateAgent(ownerId: string, unihubSid?: string): Promise<void> {
+    if (!this.client.enabled) return;
+    const state = await this.resolveQuotaForUser(ownerId, unihubSid);
+    if (!state.enforced || state.limits.maxAgents === null) return;
+
+    const currentAgents = await this.prisma.agent.count({
+      where: { ownerId, revokedAt: null, status: { not: 'archived' } },
+    });
+    if (currentAgents >= state.limits.maxAgents) {
+      throw new BusinessException(
+        'QUOTA_AGENT_LIMIT_EXCEEDED',
+        `当前方案（${state.tierName}）最多支持创建 ${state.limits.maxAgents} 个 Agent 凭据（当前已有 ${currentAgents} 个），请升级套餐后继续`,
+        {
+          tier: state.tier,
+          tierName: state.tierName,
+          resource: 'agents',
+          current: currentAgents,
+          limit: state.limits.maxAgents,
+          upgradeRequired: true,
+        },
+      );
+    }
+  }
+
+  async assertCanUploadAttachment(
+    spaceId: string,
+    fileSizeBytes: bigint | number,
+    actingUserId?: string,
+  ): Promise<void> {
+    if (!this.client.enabled) return;
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    if (!ownerId) return;
+
+    const state = await this.resolveQuotaForUser(ownerId);
+    if (!state.enforced) return;
+
+    const sizeBytes = BigInt(fileSizeBytes);
+    if (state.limits.maxFileMb !== null) {
+      const maxFileBytes = BigInt(state.limits.maxFileMb) * BigInt(MIB);
+      if (sizeBytes > maxFileBytes) {
+        throw new BusinessException(
+          'QUOTA_FILE_SIZE_EXCEEDED',
+          `当前方案（${state.tierName}）单个附件最大支持 ${state.limits.maxFileMb} MB，请升级套餐或压缩文件后上传`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'file_size_mb',
+            currentBytes: Number(sizeBytes),
+            limitMb: state.limits.maxFileMb,
+            upgradeRequired: true,
+          },
+        );
+      }
+    }
+
+    if (state.limits.maxStorageMb !== null) {
+      const ownedSpaceRows = await this.prisma.spaceMember.findMany({
+        where: { userId: ownerId, role: 'owner', space: { deletedAt: null } },
+        select: { spaceId: true },
+      });
+      const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
+      const storageAgg = ownedSpaceIds.length > 0
+        ? await this.prisma.spaceAttachment.aggregate({
+            where: { spaceId: { in: ownedSpaceIds }, status: SpaceAttachmentStatus.active },
+            _sum: { sizeBytes: true },
+          })
+        : { _sum: { sizeBytes: 0n } };
+      const usedBytes = storageAgg._sum.sizeBytes ?? 0n;
+      const limitBytes = BigInt(state.limits.maxStorageMb) * BigInt(MIB);
+      if (usedBytes + sizeBytes > limitBytes) {
+        const usedMb = Number((Number(usedBytes) / MIB).toFixed(2));
+        throw new BusinessException(
+          'QUOTA_STORAGE_LIMIT_EXCEEDED',
+          `当前方案（${state.tierName}）附件总存储上限为 ${state.limits.maxStorageMb} MB（已用 ${usedMb} MB），请升级套餐或清理附件后上传`,
+          {
+            tier: state.tier,
+            tierName: state.tierName,
+            resource: 'storage_mb',
+            currentMb: usedMb,
+            limitMb: state.limits.maxStorageMb,
+            upgradeRequired: true,
+          },
+        );
+      }
+    }
+  }
+}
