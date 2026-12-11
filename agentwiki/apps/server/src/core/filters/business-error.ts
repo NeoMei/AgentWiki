@@ -135,6 +135,7 @@ const ERROR_CODE_MAP: Record<string, { status: HttpStatus; message: string }> = 
   QUOTA_AGENT_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Agent credential limit reached for your current plan' },
   QUOTA_STORAGE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Attachment storage limit reached for your current plan' },
   QUOTA_FILE_SIZE_EXCEEDED: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: 'Attachment file size exceeds your current plan limit' },
+  QUOTA_HISTORY_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'This historical version is outside your current plan retention window' },
 };
 
 function errorNameFor(status: HttpStatus): string {

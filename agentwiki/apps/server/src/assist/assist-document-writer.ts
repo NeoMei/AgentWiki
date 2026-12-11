@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { randomUUID } from 'crypto';
 import { AuthorizationService } from '../core/authorization/authorization.service';
@@ -6,6 +6,7 @@ import { ContentTreeService } from '../content-tree/content-tree.service';
 import { SearchService } from '../core/search/search.service';
 import { GraphMaintenance } from '../knowledge-graph/graph-maintenance';
 import { sourceGenerationInvalidation } from '../core/page/source-generation';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import { assertAssistOutputScope, assertAssistTargetVersion, validateAssistTarget } from './assist-target';
 import { AGENT_OUTPUT_LIMIT_ERROR, AGENT_SESSION_LIMITS as LIMIT, AgentAutoResult, AgentDocumentReceipt, AgentSessionContext } from './assist-session.types';
 
@@ -38,6 +39,7 @@ export class AssistDocumentWriter {
     private readonly tree: ContentTreeService,
     private readonly search: SearchService,
     private readonly graph: GraphMaintenance,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async write(tx: Prisma.TransactionClient, task: DocumentTask, context: AgentSessionContext, value: unknown): Promise<AgentDocumentReceipt> {
@@ -69,6 +71,7 @@ export class AssistDocumentWriter {
     } else {
       const directory = context.directory;
       if (!directory || directory.unavailableReason) throw new BadRequestException('No available directory to create a document');
+      await this.quota?.assertCanCreatePages(task.spaceId, 1, userId, lockedTx);
       const id = randomUUID();
       const title = result.title.trim();
       const placement = await this.tree.placePage(lockedTx, { spaceId: task.spaceId, pageId: id, folderId: directory.folderId, title, requireUniqueTitle: true });

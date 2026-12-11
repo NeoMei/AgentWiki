@@ -2,6 +2,7 @@ import { sourceGenerationInvalidation } from '../../core/page/source-generation'
 import { randomUUID } from 'node:crypto';
 import { Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 import {
   CreateTreePushSessionRequestV3Schema,
   TreeFinalizePushRequestV3Schema,
@@ -80,6 +81,7 @@ export class SyncV3PushSessionService {
     private readonly redis: RedisService,
     @Optional() private readonly search?: SearchService,
     @Optional() private readonly graphMaintenance?: GraphMaintenance,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async create(
@@ -680,6 +682,7 @@ export class SyncV3PushSessionService {
           } });
           publishedResourceId = current.id;
         } else {
+          await this.quota?.assertCanCreatePages(spaceId, 1, principal.userId, tx);
           const created = await tx.page.create({ data: {
           id: randomUUID(), knowledgeKey: change.page.pageId,
           title: change.page.title,

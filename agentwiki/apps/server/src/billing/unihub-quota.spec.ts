@@ -183,4 +183,79 @@ describe('UniHubQuotaService', () => {
     });
     await expect(flaky.service.assertCanCreateSpace('owner-1')).resolves.toBeUndefined();
   });
+
+  it('persists active paid entitlements in Redis for offline Space Owners until periodEnd', async () => {
+    const store = new Map<string, string>();
+    const redis: any = {
+      get: jest.fn(async (k: string) => store.get(k) ?? null),
+      set: jest.fn(async (k: string, v: string) => { store.set(k, v); }),
+      del: jest.fn(async (k: string) => { store.delete(k); }),
+      incrementByWithWindow: jest.fn(async (k: string, delta: number) => {
+        const next = Number(store.get(k) || '0') + delta;
+        store.set(k, String(next));
+        return next;
+      }),
+    };
+
+    const { prisma, client } = makeMocks({ enabled: true, spacesCount: 5 });
+    const offlineSessions: any = {
+      readSeamlessSession: jest.fn(async () => null),
+      readActiveSeamlessSessionForUser: jest.fn(async () => null),
+    };
+    const svc = new UniHubQuotaService(prisma, client, offlineSessions, redis);
+
+    // Prime paid Plus subscription with future periodEnd
+    svc.primeFromActiveSubscriptions('owner-1', [
+      {
+        tierId: 'plus_monthly',
+        tierRank: 40,
+        current: true,
+        periodEnd: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        entitlementKeys: ['tier=plus', 'quota:max_spaces=8', 'quota:history_days=90', 'quota:max_bandwidth_gb=10'],
+      },
+    ]);
+    await new Promise((r) => setImmediate(r));
+
+    // Clear in-memory cache to simulate process restart / offline owner
+    svc.invalidateUser('owner-1');
+    await expect(svc.assertCanCreateSpace('owner-1')).resolves.toBeUndefined();
+
+    // History window honors persisted Plus 90-day cutoff
+    const retention = await svc.getHistoryCutoffDate('space-1');
+    expect(retention.historyDays).toBe(90);
+    expect(retention.cutoff).toBeInstanceOf(Date);
+
+    // Bandwidth tracks cumulative monthly bytes and triggers soft throttle above 10 GB
+    const under = await svc.recordAndEvaluateBandwidth('space-1', 1024 * 1024);
+    expect(under.throttled).toBe(false);
+    const over = await svc.recordAndEvaluateBandwidth('space-1', 11 * 1024 * 1024 * 1024);
+    expect(over.throttled).toBe(true);
+    expect(over.throttleBytesPerSec).toBe(200 * 1024);
+
+    // Expired persisted snapshot falls back to Free (blocks 5th space)
+    store.set(
+      'unihub:quota:owner:owner-1',
+      JSON.stringify({
+        tier: 'plus',
+        tierName: '天枢 Plus',
+        seatCount: 1,
+        limits: DEFAULT_TIER_LIMITS.plus,
+        periodEnd: new Date(Date.now() - 1000).toISOString(),
+        syncedAt: Date.now() - 10000,
+      }),
+    );
+    svc.invalidateUser('owner-1');
+    await expect(svc.assertCanCreateSpace('owner-1')).rejects.toMatchObject({
+      businessCode: 'QUOTA_SPACE_LIMIT_EXCEEDED',
+    });
+  });
+
+  it('validates batch attachment imports against single-file and cumulative storage limits', async () => {
+    const batchOver = makeMocks({ storageBytes: BigInt(95 * 1024 * 1024) });
+    await expect(
+      batchOver.service.assertCanUploadAttachments('space-1', [BigInt(3 * 1024 * 1024), BigInt(3 * 1024 * 1024)], 'owner-1'),
+    ).rejects.toMatchObject({
+      businessCode: 'QUOTA_STORAGE_LIMIT_EXCEEDED',
+    });
+  });
 });

@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Post,
   Req,
@@ -13,12 +14,13 @@ import {
   UseInterceptors,
   Query,
 } from '@nestjs/common';
-import type { Readable } from 'node:stream';
+import { Transform, type Readable } from 'node:stream';
 import { FileInterceptor } from '@nestjs/platform-express';
 import type { Request, Response } from 'express';
 import { CombinedAuthGuard } from '../core/auth/combined-auth.guard';
 import { HumanOnlyGuard } from '../core/auth/human-only.guard';
 import type { Principal } from '../core/authorization/authorization.service';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import {
   AttachmentListQueryDto,
   AttachmentRenameConfirmDto,
@@ -27,6 +29,32 @@ import {
   ImportPageImagesDto,
 } from './attachment.dto';
 import { AttachmentService } from './attachment.service';
+
+function createSoftThrottleStream(bytesPerSecond: number): Transform {
+  let pendingTimer: NodeJS.Timeout | null = null;
+  const throttle = new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      this.push(chunk);
+      const delayMs = Math.min(2000, Math.round((chunk.length / bytesPerSecond) * 1000));
+      if (delayMs <= 1) {
+        callback();
+        return;
+      }
+      pendingTimer = setTimeout(() => {
+        pendingTimer = null;
+        callback();
+      }, delayMs);
+    },
+    destroy(error, callback) {
+      if (pendingTimer) {
+        clearTimeout(pendingTimer);
+        pendingTimer = null;
+      }
+      callback(error);
+    },
+  });
+  return throttle;
+}
 
 function contentDisposition(displayName: string): string {
   const normalized = displayName.normalize('NFC');
@@ -120,7 +148,10 @@ export class SpaceAttachmentController {
 @Controller('attachments')
 @UseGuards(CombinedAuthGuard)
 export class AttachmentContentController {
-  constructor(private readonly attachments: AttachmentService) {}
+  constructor(
+    private readonly attachments: AttachmentService,
+    @Optional() private readonly quota?: UniHubQuotaService,
+  ) {}
 
   @Get(':attachmentId/content')
   async getContent(
@@ -128,9 +159,10 @@ export class AttachmentContentController {
     @Param('attachmentId') attachmentId: string,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const principal = req.user as Principal;
     const content = await this.attachments.content(
       attachmentId,
-      req.user as Principal,
+      principal,
     );
     const stream = content.stream as Readable;
     if (response.destroyed) {
@@ -151,14 +183,28 @@ export class AttachmentContentController {
       response.status(304);
       return;
     }
+    const bandwidth = content.spaceId
+      ? await this.quota?.recordAndEvaluateBandwidth(content.spaceId, content.sizeBytes, principal?.userId)
+      : null;
+    let outputStream: Readable = stream;
+    if (bandwidth?.throttled) {
+      response.setHeader('X-AgentWiki-Bandwidth-Throttled', '1');
+      const throttle = createSoftThrottleStream(bandwidth.throttleBytesPerSec);
+      stream.pipe(throttle);
+      stream.once('error', (err) => throttle.destroy(err));
+      outputStream = throttle;
+    }
     // Nest pipes StreamableFile to the response. Closing the destination
     // unpipes it, so premature disconnects must also close the source.
-    const closeStream = () => stream.destroy();
+    const closeStream = () => {
+      if (outputStream !== stream) outputStream.destroy();
+      stream.destroy();
+    };
     response.once('close', closeStream);
-    stream.once('close', () => response.off('close', closeStream));
+    outputStream.once('close', () => response.off('close', closeStream));
     response.setHeader('Content-Type', content.mimeType);
     response.setHeader('Content-Length', content.sizeBytes.toString(10));
     response.setHeader('Content-Disposition', contentDisposition(content.displayName));
-    return new StreamableFile(stream);
+    return new StreamableFile(outputStream);
   }
 }

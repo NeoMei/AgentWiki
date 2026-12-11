@@ -14,6 +14,13 @@ if count == 1 then
 end
 return count
 `;
+const INCREMENT_BY_WITH_WINDOW_SCRIPT = `
+local total = redis.call('INCRBY', KEYS[1], ARGV[1])
+if tonumber(total) == tonumber(ARGV[1]) then
+  redis.call('EXPIRE', KEYS[1], ARGV[2])
+end
+return total
+`;
 const DELETE_IF_VALUE_MATCHES_SCRIPT = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
   return redis.call('DEL', KEYS[1])
@@ -352,6 +359,25 @@ export class RedisService implements OnModuleInit, OnModuleDestroy {
         INCREMENT_WITH_WINDOW_SCRIPT,
         1,
         key,
+        ttlSeconds,
+      ));
+    } catch {
+      return null;
+    }
+  }
+
+  async incrementByWithWindow(key: string, delta: number, ttlSeconds: number): Promise<number | null> {
+    const safeDelta = Math.max(0, Math.floor(delta));
+    if (safeDelta === 0) {
+      const current = await this.get(key);
+      return current ? Number(current) || 0 : 0;
+    }
+    try {
+      return Number(await this.getClient().eval(
+        INCREMENT_BY_WITH_WINDOW_SCRIPT,
+        1,
+        key,
+        safeDelta,
         ttlSeconds,
       ));
     } catch {
