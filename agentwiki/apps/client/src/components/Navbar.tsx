@@ -110,7 +110,7 @@ export const Navbar: React.FC = () => {
         <LanguageSwitcher compact />
         <div className="relative" ref={menuRef}>
           <button onClick={() => setMenuOpen((value) => !value)} className="flex items-center gap-2 p-1 rounded-lg hover:bg-gray-100" aria-expanded={menuOpen} aria-label={t('nav.personalMenu')}>
-            <UserAvatar name={user?.name} email={user?.email} size="sm" />
+            <UserAvatar name={user?.name} email={user?.email} avatarUrl={user?.avatarUrl} size="sm" />
             <span className="text-sm hidden md:inline max-w-32 truncate">{user?.name || user?.email}</span><ChevronDown size={14} className="text-gray-400" />
           </button>
           {menuOpen ? <div className="absolute right-0 mt-2 w-56 bg-white border rounded-xl shadow-lg p-2 z-50">

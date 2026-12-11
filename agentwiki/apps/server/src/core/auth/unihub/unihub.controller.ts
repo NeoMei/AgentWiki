@@ -303,7 +303,7 @@ export class UniHubController {
     const local = await this.sessions.open(user.id, identity.binding.user_id, result.source_proof_token, result.source_proof_expires_at);
     return {
       access_token: this.auth.signToken(user, local),
-      user: { id: user.id, email: user.email, name: user.name, type: user.type, platformRole: user.platformRole, authSource: 'unihub' },
+      user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl ?? null, type: user.type, platformRole: user.platformRole, authSource: 'unihub' },
       returnTo: flow.returnTo,
     };
   }

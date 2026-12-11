@@ -20,6 +20,7 @@ const USER_SELECT = {
   id: true,
   email: true,
   name: true,
+  avatarUrl: true,
   type: true,
   platformRole: true,
   createdAt: true,
@@ -82,9 +83,13 @@ export class UserService {
 
   async update(id: string, data: UpdateUserDto) {
     await this.findOne(id);
+    const normalized: UpdateUserDto = { ...data };
+    if (normalized.avatarUrl === '') {
+      normalized.avatarUrl = null;
+    }
     return this.prisma.user.update({
       where: { id },
-      data,
+      data: normalized,
       select: USER_SELECT,
     });
   }

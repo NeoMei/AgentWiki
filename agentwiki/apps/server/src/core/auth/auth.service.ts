@@ -196,7 +196,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({
       where: { email, deletedAt: null, type: 'human' },
       select: {
-        id: true, email: true, name: true, type: true, platformRole: true,
+        id: true, email: true, name: true, avatarUrl: true, type: true, platformRole: true,
         password: true, lockedAt: true, authVersion: true, mustChangePassword: true,
       },
     });
@@ -212,6 +212,7 @@ export class AuthService {
       access_token: token,
       user: {
         id: user.id, email: user.email, name: user.name,
+        avatarUrl: user.avatarUrl ?? null,
         type: user.type, platformRole: user.platformRole,
         mustChangePassword: user.mustChangePassword,
       },
@@ -233,7 +234,10 @@ export class AuthService {
       const token = this.signToken(user as User);
       return {
         access_token: token,
-        user: { id: user.id, email: user.email, name: user.name, type: user.type, platformRole: user.platformRole },
+        user: {
+          id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl ?? null,
+          type: user.type, platformRole: user.platformRole,
+        },
       };
     } catch (error: any) {
       if (error.code === 'P2002') {
@@ -271,7 +275,7 @@ export class AuthService {
         authVersion: { increment: 1 },
       },
       select: {
-        id: true, email: true, name: true, type: true,
+        id: true, email: true, name: true, avatarUrl: true, type: true,
         platformRole: true, authVersion: true, mustChangePassword: true,
       },
     });
@@ -287,6 +291,7 @@ export class AuthService {
       access_token: token,
       user: {
         id: updated.id, email: updated.email, name: updated.name,
+        avatarUrl: updated.avatarUrl ?? null,
         type: updated.type, platformRole: updated.platformRole,
         mustChangePassword: false,
       },

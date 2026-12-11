@@ -1,4 +1,7 @@
 import { createHash, randomBytes } from 'crypto';
+import { plainToInstance } from 'class-transformer';
+import { validate } from 'class-validator';
+import { MAX_AVATAR_DATA_URL_LENGTH, UpdateUserDto, isValidAvatarUrl } from '../dto/user.dto';
 import { UserService } from './user.service';
 
 describe('UserService personal token retrieval', () => {
@@ -91,6 +94,65 @@ describe('UserService account deletion safeguards', () => {
     expect(tx.agent.updateMany).toHaveBeenCalled();
     expect(tx.user.update).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ authVersion: { increment: 1 } }),
+    }));
+  });
+});
+
+describe('UserService avatar updates and validation', () => {
+  const validPng = `data:image/png;base64,${Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]).toString('base64')}`;
+  const validJpeg = `data:image/jpeg;base64,${Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64')}`;
+  const validWebp = `data:image/webp;base64,${Buffer.from('RIFF\x12\x00\x00\x00WEBPVP8 ', 'latin1').toString('base64')}`;
+
+  it('accepts preset identifiers, verified raster data URLs, and clearing values', async () => {
+    for (const candidate of ['preset:blue', 'preset:rose', validPng, validJpeg, validWebp, null, '']) {
+      expect(isValidAvatarUrl(candidate)).toBe(true);
+      const dto = plainToInstance(UpdateUserDto, { avatarUrl: candidate });
+      await expect(validate(dto)).resolves.toHaveLength(0);
+    }
+  });
+
+  it('rejects SVG, external URLs, spoofed magic bytes, unknown presets, and oversized images', async () => {
+    const spoofedPng = `data:image/png;base64,${Buffer.from('<svg onload=alert(1)>').toString('base64')}`;
+    const oversized = `data:image/png;base64,${Buffer.concat([
+      Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      Buffer.alloc(MAX_AVATAR_DATA_URL_LENGTH),
+    ]).toString('base64')}`;
+    const invalidCases = [
+      'preset:unknown',
+      'https://example.com/avatar.png',
+      'javascript:alert(1)',
+      `data:image/svg+xml;base64,${Buffer.from('<svg/>').toString('base64')}`,
+      spoofedPng,
+      oversized,
+    ];
+
+    for (const candidate of invalidCases) {
+      expect(isValidAvatarUrl(candidate)).toBe(false);
+      const dto = plainToInstance(UpdateUserDto, { avatarUrl: candidate });
+      const errors = await validate(dto);
+      expect(errors.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('normalizes an empty avatarUrl string to null when updating a user', async () => {
+    const prisma = {
+      user: {
+        findUnique: jest.fn().mockResolvedValue({ id: 'user-1' }),
+        update: jest.fn().mockResolvedValue({ id: 'user-1', avatarUrl: null }),
+      },
+    } as any;
+    const service = new UserService(prisma);
+
+    await service.update('user-1', { avatarUrl: '' });
+    expect(prisma.user.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'user-1' },
+      data: { avatarUrl: null },
+    }));
+
+    await service.update('user-1', { avatarUrl: 'preset:indigo' });
+    expect(prisma.user.update).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { id: 'user-1' },
+      data: { avatarUrl: 'preset:indigo' },
     }));
   });
 });

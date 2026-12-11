@@ -6,7 +6,9 @@ import { Navbar } from './Navbar';
 import { REVIEW_CHANGED_EVENT } from '../features/review/review-events';
 
 const apiMock = vi.hoisted(() => ({ get: vi.fn() }));
-const auth = vi.hoisted(() => ({ user: { email: 'user@example.com', mustChangePassword: false } }));
+const auth = vi.hoisted(() => ({
+  user: { email: 'user@example.com', mustChangePassword: false, avatarUrl: null as string | null },
+}));
 
 vi.mock('../context/AuthContext', () => ({
   useAuth: () => ({ token: 'token', user: auth.user, logout: vi.fn() }),
@@ -20,6 +22,7 @@ describe('Navbar global destinations', () => {
   beforeEach(() => {
     localStorage.setItem('agentwiki.language.v1', 'zh-CN');
     auth.user.mustChangePassword = false;
+    auth.user.avatarUrl = null;
     apiMock.get.mockResolvedValue({ data: { pending: 0 } });
   });
 
@@ -44,6 +47,20 @@ describe('Navbar global destinations', () => {
     expect(screen.queryAllByRole('link', { name: '使用指南' })).toHaveLength(1);
     expect(screen.queryByRole('link', { name: '连接 Obsidian' })).not.toBeInTheDocument();
     expect(screen.queryByRole('link', { name: '关于' })).not.toBeInTheDocument();
+  });
+
+  it('renders custom user avatar in the top navbar when avatarUrl is present', () => {
+    auth.user.avatarUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=';
+    render(
+      <LanguageProvider>
+        <MemoryRouter initialEntries={['/dashboard']}>
+          <Navbar />
+        </MemoryRouter>
+      </LanguageProvider>,
+    );
+
+    const img = screen.getByRole('img', { name: 'user@example.com' });
+    expect(img).toHaveAttribute('src', auth.user.avatarUrl);
   });
 
   it('refreshes the pending badge on focus, custom event, and polling', async () => {
