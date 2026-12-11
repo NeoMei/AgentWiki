@@ -374,4 +374,16 @@ describe('ProductPage workspace intent', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(expected);
     expect(email).toHaveAttribute('aria-invalid', 'false');
   });
+
+  it('presents the dual-surface workspace and MCP architecture without legacy marketing clichés or WYSIWYG claims', () => {
+    render(<LanguageProvider><MemoryRouter><ProductPage /></MemoryRouter></LanguageProvider>);
+
+    expect(screen.getByRole('heading', { name: /把团队文档与代码上下文，整理成智能体可读可审的知识库/ })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '接入本地 Agent' })).toHaveAttribute('href', '/guide/agent-onboard');
+    expect(screen.getByRole('link', { name: '阅读使用指南' })).toHaveAttribute('href', '/guide');
+    expect(screen.getByText(/stdio MCP · agentwiki/)).toBeInTheDocument();
+
+    const text = document.body.textContent || '';
+    expect(text).not.toMatch(/实时预览，所见即所得|多 Agent 协作的共同大脑|协作涌现|智慧涌现|技术栈/);
+  });
 });

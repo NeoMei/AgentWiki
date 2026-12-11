@@ -393,11 +393,11 @@ export const SeamlessUniHubAuthPanel: React.FC<{
               type="button"
               disabled={submitting}
               onClick={() => void handleSelectAccount(acc.id)}
-              className="flex w-full items-center justify-between rounded-xl border border-gray-200 bg-white p-3.5 text-left hover:border-blue-400 hover:bg-blue-50/40 disabled:opacity-50 transition"
+              className="flex w-full items-center justify-between rounded-xl border border-[#dbe3ed] bg-white p-3.5 text-left transition hover:border-[#9ebcf9] hover:bg-[#f5f8ff] disabled:opacity-50"
             >
               <div className="flex items-center gap-3">
-                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-blue-50 text-blue-600">
-                  {acc.kind === 'enterprise' ? <Building2 size={18} /> : <User size={18} />}
+                <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[#eaf1ff] text-[#1b56e8]">
+                  {acc.kind === 'enterprise' ? <Building2 size={17} /> : <User size={17} />}
                 </div>
                 <div>
                   <p className="text-sm font-semibold text-gray-900">{acc.name}</p>
@@ -508,13 +508,13 @@ export const SeamlessUniHubAuthPanel: React.FC<{
     <div>
       {/* Top Tabs */}
       {mode !== 'forgot' ? (
-        <div role="tablist" aria-label={zh ? '账户操作' : 'Account action'} className="flex gap-1 rounded-lg bg-gray-100 p-1 mb-5">
+        <div role="tablist" aria-label={zh ? '账户操作' : 'Account action'} className="mb-4 flex gap-1 rounded-[10px] bg-[#edf2f8] p-1">
           <button
             type="button"
             role="tab"
             aria-selected={mode === 'login'}
             onClick={() => switchMode('login')}
-            className={`flex-1 rounded-md py-2 text-sm font-medium transition ${mode === 'login' ? 'bg-white text-gray-900 shadow' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`flex-1 rounded-[8px] py-1.5 text-sm font-medium transition ${mode === 'login' ? 'bg-white text-[#182635] shadow-xs' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
             {zh ? '登录' : 'Sign In'}
           </button>
@@ -523,15 +523,15 @@ export const SeamlessUniHubAuthPanel: React.FC<{
             role="tab"
             aria-selected={mode === 'register'}
             onClick={() => switchMode('register')}
-            className={`flex-1 rounded-md py-2 text-sm font-medium transition ${mode === 'register' ? 'bg-white text-gray-900 shadow' : 'text-gray-500 hover:text-gray-700'}`}
+            className={`flex-1 rounded-[8px] py-1.5 text-sm font-medium transition ${mode === 'register' ? 'bg-white text-[#182635] shadow-xs' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
             {zh ? '注册' : 'Register'}
           </button>
         </div>
       ) : (
         <div className="mb-4 flex items-center justify-between">
-          <h3 className="text-base font-bold text-gray-900">{zh ? '找回并重置密码' : 'Reset Password'}</h3>
-          <button type="button" onClick={() => switchMode('login')} className="text-xs text-blue-600 hover:underline">
+          <h3 className="text-sm font-semibold text-[#182635]">{zh ? '找回并重置密码' : 'Reset Password'}</h3>
+          <button type="button" onClick={() => switchMode('login')} className="text-xs text-[#174cd6] hover:underline">
             {zh ? '返回登录' : 'Back to sign in'}
           </button>
         </div>
@@ -539,43 +539,43 @@ export const SeamlessUniHubAuthPanel: React.FC<{
 
       {/* Sub-method Selector */}
       {mode === 'login' ? (
-        <div className="mb-4 grid grid-cols-3 gap-1.5 rounded-lg border border-gray-200 p-1 text-xs">
+        <div className="mb-4 grid grid-cols-3 gap-1 rounded-[10px] border border-[#dbe3ed] bg-[#f7f9fc] p-1 text-xs">
           <button
             type="button"
             onClick={() => { setLoginMethod('email_password'); resetTransient(); }}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition ${loginMethod === 'email_password' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}
+            className={`flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium transition ${loginMethod === 'email_password' ? 'bg-[#eaf1ff] text-[#174cd6]' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
-            <Lock size={13} />
+            <Lock size={12} />
             {zh ? '邮箱密码' : 'Password'}
           </button>
           <button
             type="button"
             onClick={() => { setLoginMethod('phone_code'); resetTransient(); }}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition ${loginMethod === 'phone_code' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}
+            className={`flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium transition ${loginMethod === 'phone_code' ? 'bg-[#eaf1ff] text-[#174cd6]' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
-            <Smartphone size={13} />
+            <Smartphone size={12} />
             {zh ? '手机验证码' : 'SMS Code'}
           </button>
           <button
             type="button"
             onClick={() => { setLoginMethod('email_code'); resetTransient(); }}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition ${loginMethod === 'email_code' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}
+            className={`flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium transition ${loginMethod === 'email_code' ? 'bg-[#eaf1ff] text-[#174cd6]' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
-            <Mail size={13} />
+            <Mail size={12} />
             {zh ? '邮箱验证码' : 'Email Code'}
           </button>
         </div>
       ) : (
-        <div className="mb-4 grid grid-cols-2 gap-1.5 rounded-lg border border-gray-200 p-1 text-xs">
+        <div className="mb-4 grid grid-cols-2 gap-1 rounded-[10px] border border-[#dbe3ed] bg-[#f7f9fc] p-1 text-xs">
           <button
             type="button"
             onClick={() => {
               if (mode === 'register') setRegisterType('phone'); else setForgotType('phone');
               resetTransient();
             }}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition ${currentIdentifierType === 'phone' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}
+            className={`flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium transition ${currentIdentifierType === 'phone' ? 'bg-[#eaf1ff] text-[#174cd6]' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
-            <Smartphone size={13} />
+            <Smartphone size={12} />
             {zh ? '手机号码' : 'Phone'}
           </button>
           <button
@@ -584,9 +584,9 @@ export const SeamlessUniHubAuthPanel: React.FC<{
               if (mode === 'register') setRegisterType('email'); else setForgotType('email');
               resetTransient();
             }}
-            className={`flex items-center justify-center gap-1 rounded-md py-1.5 font-medium transition ${currentIdentifierType === 'email' ? 'bg-blue-50 text-blue-700' : 'text-gray-600 hover:bg-gray-50'}`}
+            className={`flex items-center justify-center gap-1 rounded-[7px] py-1.5 font-medium transition ${currentIdentifierType === 'email' ? 'bg-[#eaf1ff] text-[#174cd6]' : 'text-[#5a6978] hover:text-[#182635]'}`}
           >
-            <Mail size={13} />
+            <Mail size={12} />
             {zh ? '电子邮箱' : 'Email'}
           </button>
         </div>
@@ -605,7 +605,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
         </div>
       ) : null}
 
-      <form onSubmit={handleFormSubmit} noValidate className="space-y-3.5">
+      <form onSubmit={handleFormSubmit} noValidate className="space-y-3">
         {mode === 'register' ? (
           <input
             type="text"
@@ -613,7 +613,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
             value={name}
             onChange={(e) => setName(e.target.value)}
             disabled={submitting}
-            className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+            className="w-full rounded-[10px] border border-[#dbe3ed] bg-white px-3.5 py-2.5 text-sm text-[#182635] placeholder-[#8796a8] transition focus:border-[#1b56e8] focus:outline-none focus:ring-2 focus:ring-[#1b56e8]/15"
           />
         ) : null}
 
@@ -635,7 +635,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
             }
           }}
           disabled={submitting || codeVerified}
-          className="w-full rounded-lg border border-gray-300 px-4 py-3 text-sm text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+          className="w-full rounded-[10px] border border-[#dbe3ed] bg-white px-3.5 py-2.5 text-sm text-[#182635] placeholder-[#8796a8] transition focus:border-[#1b56e8] focus:outline-none focus:ring-2 focus:ring-[#1b56e8]/15"
         />
 
         {isCodeFlow && !codeVerified ? (
@@ -648,13 +648,13 @@ export const SeamlessUniHubAuthPanel: React.FC<{
               value={code}
               onChange={(e) => { setCode(e.target.value); setError(''); }}
               disabled={submitting}
-              className="min-w-0 flex-1 rounded-lg border border-gray-300 px-4 py-3 text-sm text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="min-w-0 flex-1 rounded-[10px] border border-[#dbe3ed] bg-white px-3.5 py-2.5 text-sm text-[#182635] placeholder-[#8796a8] transition focus:border-[#1b56e8] focus:outline-none focus:ring-2 focus:ring-[#1b56e8]/15"
             />
             <button
               type="button"
               disabled={sendingCode || cooldown > 0 || submitting}
               onClick={() => void handleSendCode()}
-              className="shrink-0 rounded-lg border border-blue-200 bg-blue-50 px-3.5 py-2 text-xs font-medium text-blue-700 hover:bg-blue-100 disabled:opacity-50"
+              className="shrink-0 rounded-[10px] border border-[#c5d8ff] bg-[#eaf1ff] px-3.5 py-2 text-xs font-medium text-[#174cd6] transition hover:bg-[#dce8ff] disabled:opacity-50"
             >
               {sendingCode
                 ? (zh ? '发送中…' : 'Sending...')
@@ -689,15 +689,15 @@ export const SeamlessUniHubAuthPanel: React.FC<{
               value={password}
               onChange={(e) => { setPassword(e.target.value); setError(''); }}
               disabled={submitting}
-              className="w-full rounded-lg border border-gray-300 px-4 py-3 pr-10 text-sm text-gray-900 placeholder-gray-400 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              className="w-full rounded-[10px] border border-[#dbe3ed] bg-white px-3.5 py-2.5 pr-10 text-sm text-[#182635] placeholder-[#8796a8] transition focus:border-[#1b56e8] focus:outline-none focus:ring-2 focus:ring-[#1b56e8]/15"
             />
             <button
               type="button"
               onClick={() => setShowPassword((v) => !v)}
               aria-label={showPassword ? (zh ? '隐藏密码' : 'Hide password') : (zh ? '显示密码' : 'Show password')}
-              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-gray-400 hover:text-gray-600"
+              className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-[#7c8c9e] hover:text-[#3d4d5e]"
             >
-              {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
+              {showPassword ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
           </div>
         ) : null}
@@ -707,7 +707,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
             <button
               type="button"
               onClick={() => { setForgotType('email'); switchMode('forgot'); }}
-              className="text-xs text-blue-600 hover:underline"
+              className="text-xs text-[#174cd6] hover:underline"
             >
               {zh ? '忘记密码？' : 'Forgot password?'}
             </button>
@@ -717,7 +717,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
         <button
           type="submit"
           disabled={submitting}
-          className="w-full rounded-lg bg-blue-600 py-3 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50 transition flex items-center justify-center gap-2"
+          className="flex w-full items-center justify-center gap-2 rounded-[10px] bg-[#1b56e8] py-2.5 text-sm font-medium text-white transition hover:bg-[#1445c4] disabled:opacity-50"
         >
           {submitting ? (
             <>

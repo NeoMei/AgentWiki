@@ -106,18 +106,19 @@ export const GuideLayout: React.FC<{ children: React.ReactNode }> = ({ children 
   const [sidebarOpen, setSidebarOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-gray-50">
+    <div className="min-h-screen bg-[#f7f9fc] text-[#182635]">
       {/* Top nav */}
-      <nav className="bg-white border-b border-gray-200 sticky top-0 z-50">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between gap-2">
-          <div className="flex items-center gap-3 min-w-0">
-            <Link to="/" aria-label={t('brand.fullName')} className="flex items-center gap-2 shrink-0">
-              <BrandMark />
-              <span className="hidden sm:inline text-lg font-bold text-gray-900">{t('brand.fullName')}</span>
+      <nav className="sticky top-0 z-50 border-b border-[#dbe3ed] bg-white/92 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-3 sm:px-6">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <Link to="/" aria-label={t('brand.fullName')} className="flex shrink-0 items-center gap-2">
+              <BrandMark size={28} />
+              <span className="hidden text-base font-semibold tracking-tight text-[#182635] sm:inline">
+                {t('brand.fullName')}
+              </span>
             </Link>
-            <span className="text-gray-300 hidden md:inline">/</span>
-            <span className="hidden md:flex shrink-0 items-center gap-1 text-sm font-medium text-gray-600 whitespace-nowrap">
-              <BookOpen size={15} className="shrink-0" />
+            <span className="hidden text-[#c6d2e1] md:inline">/</span>
+            <span className="hidden shrink-0 whitespace-nowrap text-sm text-[#5a6978] md:inline">
               {zh ? '使用指南' : 'Usage Guide'}
             </span>
           </div>
@@ -126,25 +127,30 @@ export const GuideLayout: React.FC<{ children: React.ReactNode }> = ({ children 
             <LanguageSwitcher compact />
             <button
               onClick={() => setSidebarOpen(!sidebarOpen)}
-              className="lg:hidden p-1.5 rounded-lg hover:bg-gray-100"
+              className="rounded-lg p-1.5 text-[#5a6978] hover:bg-[#edf2f8] hover:text-[#182635] lg:hidden"
               aria-label={zh ? '切换目录' : 'Toggle contents'}
             >
-              {sidebarOpen ? <X size={20} /> : <Menu size={20} />}
+              {sidebarOpen ? <X size={19} /> : <Menu size={19} />}
             </button>
           </div>
         </div>
       </nav>
 
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 flex gap-8">
+      <div className="mx-auto flex max-w-7xl gap-8 px-4 sm:px-6 lg:gap-10">
         {/* Sidebar */}
-        <aside className={(sidebarOpen ? 'block' : 'hidden') + ' fixed inset-x-0 bottom-0 top-[61px] z-40 w-full shrink-0 overflow-y-auto bg-white px-4 py-6 shadow-xl lg:static lg:block lg:w-64 lg:overflow-visible lg:bg-transparent lg:px-0 lg:py-8 lg:shadow-none'}>
-          <div className="space-y-5 lg:sticky lg:top-20">
+        <aside
+          className={
+            (sidebarOpen ? 'block' : 'hidden') +
+            ' fixed inset-x-0 bottom-0 top-[57px] z-40 w-full shrink-0 overflow-y-auto border-t border-[#dbe3ed] bg-[#f7f9fc] px-4 py-6 lg:static lg:block lg:w-56 lg:overflow-visible lg:border-r lg:border-t-0 lg:border-[#dbe3ed] lg:bg-transparent lg:px-0 lg:py-10 lg:pr-6'
+          }
+        >
+          <div className="space-y-6 lg:sticky lg:top-20">
             {guideGroups.map((group) => (
               <div key={group.labelEn}>
-                <p className="text-xs font-semibold text-gray-400 uppercase tracking-wider mb-3 px-3">
+                <p className="mb-2 px-2.5 text-xs font-medium text-[#6c7c8e]">
                   {zh ? group.labelZh : group.labelEn}
                 </p>
-                <div className="space-y-1">
+                <div className="space-y-0.5">
                   {group.items.map((s) => {
                     const active = pathname === s.to;
                     const Icon = s.icon;
@@ -152,10 +158,22 @@ export const GuideLayout: React.FC<{ children: React.ReactNode }> = ({ children 
                       <Link
                         key={s.to}
                         to={s.to}
+                        aria-current={active ? 'page' : undefined}
                         onClick={() => setSidebarOpen(false)}
-                        className={'flex items-start gap-2.5 px-3 py-2 rounded-lg text-sm transition ' + (active ? 'bg-blue-50 text-blue-700 font-medium' : 'text-gray-600 hover:bg-gray-100')}
+                        className={
+                          'group flex items-center gap-2.5 rounded-[9px] px-2.5 py-2 text-sm transition-colors ' +
+                          (active
+                            ? 'bg-[#eaf1ff] font-medium text-[#174cd6]'
+                            : 'text-[#5a6978] hover:bg-[#edf2f8] hover:text-[#182635]')
+                        }
                       >
-                        <Icon size={16} className="shrink-0 mt-0.5" />
+                        <Icon
+                          size={15}
+                          className={
+                            'shrink-0 transition-colors ' +
+                            (active ? 'text-[#1b56e8]' : 'text-[#7c8c9e] group-hover:text-[#3d4d5e]')
+                          }
+                        />
                         <span>{zh ? s.titleZh : s.titleEn}</span>
                       </Link>
                     );
@@ -167,7 +185,7 @@ export const GuideLayout: React.FC<{ children: React.ReactNode }> = ({ children 
         </aside>
 
         {/* Content */}
-        <main className="flex-1 min-w-0 py-8 lg:py-12 max-w-4xl">{children}</main>
+        <main className="min-w-0 max-w-5xl flex-1 py-8 lg:py-10">{children}</main>
       </div>
     </div>
   );

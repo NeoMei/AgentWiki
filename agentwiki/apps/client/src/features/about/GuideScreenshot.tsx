@@ -21,7 +21,7 @@ export const GuideScreenshot: React.FC<{
   fit?: ScreenshotFit;
   heightClassName?: string;
 }> = ({ src, alt, focus = 'center', fit = 'cover', heightClassName = 'h-56 sm:h-72' }) => (
-  <div className={`${heightClassName} overflow-hidden rounded-lg border border-gray-200 bg-white shadow-sm`}>
+  <div className={`${heightClassName} overflow-hidden rounded-xl border border-[#dbe3ed] bg-white`}>
     <img
       src={src}
       alt={alt}

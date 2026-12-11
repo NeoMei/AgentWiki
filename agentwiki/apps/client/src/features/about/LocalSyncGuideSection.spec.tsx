@@ -37,7 +37,7 @@ describe('LocalSyncGuideSection', () => {
     for (const command of ['wiki_*', 'local_scan_sources', 'local_read_artifacts', 'knowledge_prepare', 'knowledge_confirm_and_sync', 'knowledge_pull']) {
       expect(within(advanced as HTMLElement).getByText(command)).toBeInTheDocument();
     }
-    expect(within(advanced).getByText('wiki_*').closest('div')).toHaveClass('grid-cols-1', 'sm:grid-cols-[9rem_1fr]');
+    expect(within(advanced).getByText('wiki_*').closest('div')).toHaveClass('grid-cols-1', 'sm:grid-cols-[13.5rem_1fr]');
     expect(advanced.querySelector('dl')).not.toHaveClass('min-w-[32rem]');
   });
 
