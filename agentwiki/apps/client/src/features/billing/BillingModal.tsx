@@ -28,6 +28,75 @@ function formatMoney(minor: number, currency = 'CNY'): string {
   return `${symbol}${num % 1 === 0 ? num.toFixed(0) : num.toFixed(2)}`;
 }
 
+export function formatOrderStatus(
+  status?: string | null,
+  grantStatus?: string | null,
+  zh = true,
+): { label: string; className: string } {
+  const normalized = String(status || '').trim().toLowerCase();
+  const normalizedGrant = String(grantStatus || '').trim().toLowerCase();
+  if (normalizedGrant === 'pending' && (normalized === 'confirmed' || normalized === 'paid' || normalized === 'succeeded')) {
+    return { label: zh ? '权益发放中' : 'Fulfilling', className: 'text-blue-600' };
+  }
+  switch (normalized) {
+    case 'fulfilled':
+      return { label: zh ? '已生效' : 'Fulfilled', className: 'text-emerald-600' };
+    case 'confirmed':
+      return { label: zh ? '已确认' : 'Confirmed', className: 'text-blue-600' };
+    case 'paid':
+    case 'succeeded':
+    case 'completed':
+      return { label: zh ? '已完成' : 'Completed', className: 'text-emerald-600' };
+    case 'pending':
+    case 'processing':
+      return { label: zh ? '处理中' : 'Processing', className: 'text-amber-600' };
+    case 'failed':
+      return { label: zh ? '失败' : 'Failed', className: 'text-red-600' };
+    case 'cancelled':
+    case 'canceled':
+      return { label: zh ? '已取消' : 'Cancelled', className: 'text-gray-500' };
+    case 'refunded':
+      return { label: zh ? '已退款' : 'Refunded', className: 'text-gray-500' };
+    case 'chargeback':
+      return { label: zh ? '已拒付' : 'Chargeback', className: 'text-red-600' };
+    case 'expired':
+      return { label: zh ? '已过期' : 'Expired', className: 'text-gray-500' };
+    case 'active':
+      return { label: zh ? '生效中' : 'Active', className: 'text-emerald-600' };
+    case 'superseded':
+      return { label: zh ? '已升级替换' : 'Superseded', className: 'text-gray-500' };
+    default:
+      return { label: zh ? '状态未知' : (status || 'Unknown'), className: 'text-gray-500' };
+  }
+}
+
+export function formatActivityStatus(
+  status?: string | null,
+  zh = true,
+): { label: string; className: string } {
+  switch (String(status || '').trim().toLowerCase()) {
+    case 'settled':
+      return { label: zh ? '已扣费' : 'Settled', className: 'text-emerald-600' };
+    case 'released':
+      return { label: zh ? '已退回' : 'Released', className: 'text-gray-500' };
+    case 'reserved':
+      return { label: zh ? '预占中' : 'Reserved', className: 'text-amber-600' };
+    case 'dispatching':
+      return { label: zh ? '调度中' : 'Dispatching', className: 'text-blue-600' };
+    case 'in_flight':
+      return { label: zh ? '执行中' : 'In progress', className: 'text-blue-600' };
+    case 'reconciling':
+      return { label: zh ? '结算中' : 'Reconciling', className: 'text-blue-600' };
+    case 'failed':
+      return { label: zh ? '失败' : 'Failed', className: 'text-red-600' };
+    case 'cancelled':
+    case 'canceled':
+      return { label: zh ? '已取消' : 'Cancelled', className: 'text-gray-500' };
+    default:
+      return { label: zh ? '处理中' : (status || 'Unknown'), className: 'text-gray-500' };
+  }
+}
+
 interface ActivityEntry {
   id: string;
   requestId: string;
@@ -839,18 +908,23 @@ export const BillingModal: React.FC<{
               </h3>
               {store?.orders?.length ? (
                 <div className="divide-y rounded-xl border border-gray-200 bg-white text-xs">
-                  {store.orders.map((ord: any) => (
-                    <div key={ord.id} className="flex items-center justify-between px-4 py-2.5">
-                      <div>
-                        <p className="font-medium text-gray-900">{ord.name || ord.orderNo}</p>
-                        <p className="text-gray-400">{ord.createdAt ? new Date(ord.createdAt).toLocaleString() : ''}</p>
+                  {store.orders.map((ord: any) => {
+                    const orderStatus = formatOrderStatus(ord.status, ord.grantStatus, zh);
+                    return (
+                      <div key={ord.id} className="flex items-center justify-between px-4 py-2.5">
+                        <div>
+                          <p className="font-medium text-gray-900">{ord.name || ord.orderNo}</p>
+                          <p className="text-gray-400">
+                            {ord.createdAt ? new Date(ord.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-US') : ''}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-semibold text-gray-900">{formatMoney(ord.paidMinor, currency)}</p>
+                          <p className={orderStatus.className}>{orderStatus.label}</p>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <p className="font-semibold text-gray-900">{formatMoney(ord.paidMinor, currency)}</p>
-                        <p className="text-emerald-600">{ord.status}</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="rounded-xl border border-dashed p-4 text-xs text-gray-500">
@@ -867,20 +941,25 @@ export const BillingModal: React.FC<{
                 <p className="text-xs text-gray-500">{zh ? '加载消费明细…' : 'Loading usage activity...'}</p>
               ) : activity.length ? (
                 <div className="divide-y rounded-xl border border-gray-200 bg-white text-xs">
-                  {activity.map((item) => (
-                    <div key={item.id} className="flex items-center justify-between px-4 py-2.5">
-                      <div>
-                        <p className="font-medium text-gray-900">{item.model}</p>
-                        <p className="text-gray-400">{item.createdAt ? new Date(item.createdAt).toLocaleString() : ''}</p>
+                  {activity.map((item) => {
+                    const activityStatus = formatActivityStatus(item.status, zh);
+                    return (
+                      <div key={item.id} className="flex items-center justify-between px-4 py-2.5">
+                        <div>
+                          <p className="font-medium text-gray-900">{item.model}</p>
+                          <p className="text-gray-400">
+                            {item.createdAt ? new Date(item.createdAt).toLocaleString(zh ? 'zh-CN' : 'en-US') : ''}
+                          </p>
+                        </div>
+                        <div className="text-right">
+                          <p className="font-semibold text-blue-600">
+                            -{item.settledCredits || item.authorizedCredits} {zh ? '积分' : 'credits'}
+                          </p>
+                          <p className={activityStatus.className}>{activityStatus.label}</p>
+                        </div>
                       </div>
-                      <div className="text-right">
-                        <p className="font-semibold text-blue-600">
-                          -{item.settledCredits || item.authorizedCredits} {zh ? '积分' : 'credits'}
-                        </p>
-                        <p className="text-gray-400">{item.status}</p>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <p className="rounded-xl border border-dashed p-4 text-xs text-gray-500">
