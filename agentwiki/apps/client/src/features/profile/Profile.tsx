@@ -365,35 +365,35 @@ export const Profile: React.FC = () => {
 
       {/* Full-Width Billing, Subscription & Quota Overview */}
       {uniHubStatus?.seamless ? (
-        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-          <div className="flex flex-col gap-4 border-b border-slate-100 bg-gradient-to-r from-slate-900 via-slate-800 to-blue-950 px-6 py-5 text-white lg:flex-row lg:items-center lg:justify-between">
+        <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+          <div className="flex flex-col gap-4 border-b border-gray-100 bg-gradient-to-r from-blue-50/70 via-white to-white px-6 py-5 lg:flex-row lg:items-center lg:justify-between">
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center gap-2.5">
-                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-blue-200">
-                  <Sparkles size={17} />
+                <span className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-blue-600 text-white shadow-xs">
+                  <Sparkles size={16} />
                 </span>
-                <h2 className="text-base font-semibold tracking-tight">
+                <h2 className="text-base font-semibold tracking-tight text-gray-900">
                   {zh ? 'AI 套餐、配额与钱包中心' : 'AI Plans, Quotas & Wallet'}
                 </h2>
                 <span
                   className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-xs font-medium ${
                     isPaidMember
-                      ? 'bg-amber-400/20 text-amber-200 ring-1 ring-amber-300/30'
-                      : 'bg-white/10 text-slate-200 ring-1 ring-white/15'
+                      ? 'bg-blue-50 text-blue-700 ring-1 ring-blue-200'
+                      : 'bg-gray-100 text-gray-700 ring-1 ring-gray-200/80'
                   }`}
                 >
-                  <Crown size={12} />
+                  <Crown size={12} className={isPaidMember ? 'text-blue-600' : 'text-gray-500'} />
                   {activeTierLabel}
                 </span>
                 {billingStore?.account ? (
-                  <span className="rounded-full bg-white/10 px-2.5 py-0.5 text-xs text-slate-200">
+                  <span className="rounded-full bg-gray-100 px-2.5 py-0.5 text-xs text-gray-600">
                     {billingStore.account.kind === 'enterprise'
                       ? (zh ? '企业账户' : 'Enterprise')
                       : (zh ? '个人账户' : 'Personal')}
                   </span>
                 ) : null}
               </div>
-              <p className="text-xs text-slate-300">
+              <p className="text-xs text-gray-500">
                 {billingStore && !billingStore.authRequired
                   ? periodEndText
                     ? (zh ? `当前订阅有效期至 ${periodEndText}，AI 写作助手与知识检索额度自动托管计费` : `Active until ${periodEndText}. AI assistant and semantic search usage is billed automatically.`)
@@ -402,11 +402,11 @@ export const Profile: React.FC = () => {
               </p>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
                 onClick={() => openBillingModal({ tab: 'plans' })}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-500 px-4 py-2 text-sm font-medium text-white shadow-sm hover:bg-blue-400 transition"
+                className="inline-flex items-center gap-1.5 rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-blue-700 transition"
               >
                 <Crown size={15} />
                 {isPaidMember
@@ -416,7 +416,7 @@ export const Profile: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openBillingModal({ tab: 'topup' })}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/20 bg-white/10 px-3.5 py-2 text-sm font-medium text-white hover:bg-white/20 transition"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:border-blue-300 hover:text-blue-600 transition"
               >
                 <Wallet size={15} />
                 {zh ? '扫码充值钱包' : 'Top up Wallet'}
@@ -424,7 +424,7 @@ export const Profile: React.FC = () => {
               <button
                 type="button"
                 onClick={() => openBillingModal({ tab: 'activity' })}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/15 px-3 py-2 text-sm font-medium text-slate-200 hover:bg-white/10 hover:text-white transition"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-2 text-sm font-medium text-gray-600 hover:bg-gray-50 hover:text-gray-900 transition"
               >
                 <Receipt size={15} />
                 {zh ? '消费明细' : 'Usage'}
@@ -433,23 +433,27 @@ export const Profile: React.FC = () => {
           </div>
 
           {billingStore && !billingStore.authRequired ? (
-            <div className="divide-y divide-slate-100">
+            <div className="divide-y divide-gray-100">
               {/* Primary Balance KPI Row */}
-              <div className="grid grid-cols-1 divide-y divide-slate-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              <div className="grid grid-cols-1 divide-y divide-gray-100 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
                 <div className="flex items-center justify-between px-6 py-4">
                   <div>
                     <p className="text-xs font-medium text-gray-500">{zh ? '可用 AI 积分' : 'Available Credits'}</p>
-                    <p className="mt-1 text-2xl font-bold tracking-tight text-blue-600 tabular-nums">
+                    <p className="mt-1 text-2xl font-bold tracking-tight text-gray-900 tabular-nums">
                       {billingStore.availableCredits.toLocaleString()}
                     </p>
                     {billingStore.heldCredits > 0 ? (
                       <p className="mt-0.5 text-[11px] text-gray-400">
                         {zh ? `进行中任务预占 ${billingStore.heldCredits.toLocaleString()}` : `${billingStore.heldCredits.toLocaleString()} held`}
                       </p>
-                    ) : null}
+                    ) : (
+                      <p className="mt-0.5 text-[11px] text-gray-400">
+                        {zh ? '用于 AI 写作助手与向量检索' : 'For AI assist & semantic search'}
+                      </p>
+                    )}
                   </div>
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-blue-50 text-blue-600">
-                    <Zap size={19} />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-blue-100 bg-blue-50 text-blue-600">
+                    <Zap size={18} />
                   </div>
                 </div>
 
@@ -463,8 +467,8 @@ export const Profile: React.FC = () => {
                       {zh ? '支持微信 / 支付宝扫码即时入账' : 'Instant WeChat / Alipay QR top-up'}
                     </p>
                   </div>
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-emerald-50 text-emerald-600">
-                    <Wallet size={19} />
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-gray-200/80 bg-gray-50 text-gray-600">
+                    <Wallet size={18} />
                   </div>
                 </div>
 
@@ -481,34 +485,36 @@ export const Profile: React.FC = () => {
                     </p>
                   </div>
                   <div
-                    className={`flex h-10 w-10 items-center justify-center rounded-xl ${
-                      isPaidMember ? 'bg-amber-50 text-amber-500' : 'bg-gray-100 text-gray-400'
+                    className={`flex h-10 w-10 items-center justify-center rounded-xl border ${
+                      isPaidMember
+                        ? 'border-blue-100 bg-blue-50 text-blue-600'
+                        : 'border-gray-200/80 bg-gray-50 text-gray-500'
                     }`}
                   >
-                    <Crown size={19} />
+                    <Crown size={18} />
                   </div>
                 </div>
               </div>
 
               {/* 4-Column Quota Usage Meters */}
               {quotaCards.length > 0 ? (
-                <div className="grid grid-cols-1 gap-4 bg-slate-50/60 px-6 py-4 sm:grid-cols-2 lg:grid-cols-4">
+                <div className="grid grid-cols-1 gap-3.5 bg-gray-50/70 px-6 py-4 sm:grid-cols-2 lg:grid-cols-4">
                   {quotaCards.map((item) => {
                     const Icon = item.icon;
                     const pct = progressPercent(item.used, item.limit);
                     return (
-                      <div key={item.key} className="rounded-xl border border-slate-200/80 bg-white p-3.5">
+                      <div key={item.key} className="rounded-xl border border-gray-200/80 bg-white p-3.5">
                         <div className="flex items-center justify-between text-xs">
                           <span className="inline-flex items-center gap-1.5 font-medium text-gray-600">
-                            <Icon size={14} className="text-slate-400" />
+                            <Icon size={14} className="text-gray-400" />
                             {item.label}
                           </span>
                           <span className="font-semibold text-gray-900 tabular-nums">{item.display}</span>
                         </div>
-                        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                        <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-gray-100">
                           <div
                             className={`h-full rounded-full transition-all ${
-                              item.limit === null ? 'w-1/6 bg-emerald-400' : progressBarTone(pct)
+                              item.limit === null ? 'w-1/4 bg-blue-300' : progressBarTone(pct)
                             }`}
                             style={item.limit === null ? undefined : { width: `${Math.max(pct, item.used > 0 ? 4 : 0)}%` }}
                           />
@@ -539,7 +545,7 @@ export const Profile: React.FC = () => {
                 </h2>
                 <p className="truncate text-sm text-gray-500">{formData.email}</p>
                 <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-700">
+                  <span className="inline-flex items-center gap-1 rounded-full bg-gray-100 px-2.5 py-0.5 text-xs font-medium text-gray-700">
                     <UserIcon size={11} />
                     {t('profile.human')}
                   </span>
@@ -590,12 +596,12 @@ export const Profile: React.FC = () => {
                   <span>{t('profile.userId', { id: user?.id || '' })}</span>
                 </dt>
                 {user?.id ? (
-                  <dd className="mt-1 flex items-center justify-between gap-2 rounded-lg bg-slate-50 px-2.5 py-1.5 font-mono text-[11px] text-slate-600">
+                  <dd className="mt-1 flex items-center justify-between gap-2 rounded-lg bg-gray-50 px-2.5 py-1.5 font-mono text-[11px] text-gray-600">
                     <span className="truncate">{user.id}</span>
                     <button
                       type="button"
                       onClick={handleCopyUserId}
-                      className="shrink-0 rounded p-1 text-slate-400 hover:bg-white hover:text-slate-700"
+                      className="shrink-0 rounded p-1 text-gray-400 hover:bg-white hover:text-gray-700"
                       title={t('profile.copy')}
                     >
                       {idCopied ? <Check size={12} className="text-emerald-600" /> : <Copy size={12} />}
@@ -647,7 +653,7 @@ export const Profile: React.FC = () => {
                   />
                 </div>
               </div>
-              <div className="flex items-center justify-end border-t border-gray-100 bg-slate-50/70 px-6 py-3.5">
+              <div className="flex items-center justify-end border-t border-gray-100 bg-gray-50/70 px-6 py-3.5">
                 <button
                   type="submit"
                   disabled={saving || !formData.name.trim()}
@@ -667,7 +673,7 @@ export const Profile: React.FC = () => {
                 <h2 className="flex items-center gap-2 text-base font-semibold text-gray-900">
                   <Bot size={18} className="text-blue-600" />
                   <span>{t('profile.myAgents')}</span>
-                  <span className="rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600 tabular-nums">
+                  <span className="rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600 tabular-nums">
                     {agents.length}
                   </span>
                 </h2>
@@ -690,7 +696,7 @@ export const Profile: React.FC = () => {
                       to={`/agents/${agent.id}`}
                       className="group flex items-center gap-3 rounded-xl border border-gray-200 bg-white p-3.5 hover:border-blue-300 hover:bg-blue-50/20 transition"
                     >
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-slate-100 text-slate-700 group-hover:bg-blue-100 group-hover:text-blue-700 transition">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-gray-100 text-gray-700 group-hover:bg-blue-50 group-hover:text-blue-600 transition">
                         <Bot size={18} />
                       </div>
                       <div className="min-w-0 flex-1">
@@ -704,7 +710,7 @@ export const Profile: React.FC = () => {
                   ))}
                 </div>
               ) : (
-                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-slate-50/50 px-6 py-8 text-center">
+                <div className="flex flex-col items-center justify-center rounded-xl border border-dashed border-gray-200 bg-gray-50/60 px-6 py-8 text-center">
                   <Bot size={24} className="text-gray-300 mb-2" />
                   <p className="text-sm text-gray-500">{t('profile.noAgents')}</p>
                 </div>
@@ -716,7 +722,7 @@ export const Profile: React.FC = () => {
           <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4">
               <div className="flex items-center gap-2">
-                <Key size={18} className="text-slate-700" />
+                <Key size={18} className="text-gray-700" />
                 <h2 className="text-base font-semibold text-gray-900">{t('profile.personalToken')}</h2>
               </div>
               {hasApiKey ? (
@@ -728,7 +734,7 @@ export const Profile: React.FC = () => {
             </div>
 
             <div className="p-6 space-y-4">
-              <p className="rounded-xl border border-slate-200/80 bg-slate-50 px-4 py-3 text-xs leading-relaxed text-slate-600">
+              <p className="rounded-xl border border-gray-200/80 bg-gray-50 px-4 py-3 text-xs leading-relaxed text-gray-600">
                 {t('profile.tokenHelp')}
               </p>
 
@@ -788,7 +794,7 @@ export const Profile: React.FC = () => {
                         type="button"
                         onClick={requestKey}
                         disabled={keyLoading}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-3.5 py-2 text-sm font-medium text-slate-700 hover:bg-slate-200 disabled:opacity-50 transition"
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-gray-100 px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-200 disabled:opacity-50 transition"
                       >
                         <RefreshCw size={14} />
                         {keyLoading ? t('profile.working') : t('profile.regenerate')}
