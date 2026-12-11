@@ -87,6 +87,13 @@ describe('UsageGuide Agent connection flow', () => {
     const guideText = document.body.textContent || '';
     expect(guideText).not.toMatch(/配置权限范围|权限面板|凭据范围|可用权限范围|根据 scope 自动推导|审核者|完全授权|普通凭据区创建/);
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+    const toc = screen.getByRole('navigation', { name: '本页目录' });
+    expect(within(toc).getByRole('link', { name: '上手流程' })).toHaveAttribute('href', '#workflow');
+    expect(within(toc).getByRole('link', { name: '已有智能体接入' })).toHaveAttribute('href', '#existing-agent');
+    expect(within(toc).getByRole('link', { name: '本地知识同步' })).toHaveAttribute('href', '#local-sync');
+    expect(within(toc).getByRole('link', { name: '权限模型' })).toHaveAttribute('href', '#permissions');
+    expect(within(toc).getByRole('link', { name: '工作区能力' })).toHaveAttribute('href', '#capabilities');
   });
 });
 
