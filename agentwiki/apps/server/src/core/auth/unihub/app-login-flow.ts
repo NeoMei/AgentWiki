@@ -144,7 +144,7 @@ export class AppLoginFlow {
       await this.redis.setStrict(saved.key, JSON.stringify(done), confirmationTtl);
     }
     return { access_token: this.auth.signToken(user, session), returnTo: flow.returnTo,
-      user: { id: user.id, email: user.email, name: user.name, type: user.type, platformRole: user.platformRole, authSource: 'unihub' } };
+      user: { id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl ?? null, type: user.type, platformRole: user.platformRole, authSource: 'unihub' } };
   }
 
   async logout(request: Request, response: Response) {

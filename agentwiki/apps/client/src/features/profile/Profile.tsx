@@ -9,6 +9,7 @@ import {
   ArrowUpRight,
   Bot,
   Calendar,
+  Camera,
   Check,
   Copy,
   Crown,
@@ -32,6 +33,7 @@ import {
 import { useLanguage } from '../../context/LanguageContext';
 import { ModalDialog } from '../../components/ModalDialog';
 import { UserAvatar } from '../../components/UserAvatar';
+import { AvatarEditorModal } from './AvatarEditorModal';
 import { AgentStatusBadge, type AgentConnectionStatus } from '../agent/AgentStatusBadge';
 import { uniHubRedirectUrl } from '../auth/unihubNavigation';
 import { useUniHubStatus } from '../auth/useUniHubStatus';
@@ -63,6 +65,8 @@ export const Profile: React.FC = () => {
   const { language, t } = useLanguage();
   const zh = language === 'zh-CN';
   const [formData, setFormData] = useState({ name: '', email: '' });
+  const [avatarUrl, setAvatarUrl] = useState<string | null>(user?.avatarUrl ?? null);
+  const [showAvatarEditor, setShowAvatarEditor] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -89,9 +93,19 @@ export const Profile: React.FC = () => {
         api.get('/users/me'),
         api.get<OwnedAgent[]>('/agents'),
       ]);
+      const loadedAvatarUrl = res.data.avatarUrl ?? null;
       setFormData({ name: res.data.name || '', email: res.data.email || '' });
+      setAvatarUrl(loadedAvatarUrl);
       setHasApiKey((res.data.apiKeys || []).length > 0);
       setAgents(Array.isArray(agentsRes.data) ? agentsRes.data : []);
+      if (token && user && (user.avatarUrl ?? null) !== loadedAvatarUrl) {
+        login(token, {
+          ...user,
+          name: res.data.name ?? user.name,
+          email: res.data.email ?? user.email,
+          avatarUrl: loadedAvatarUrl,
+        });
+      }
     } catch (err: any) {
       setError(err.response?.data?.message || t('profile.loadFailed'));
     } finally {
@@ -121,7 +135,12 @@ export const Profile: React.FC = () => {
         email: formData.email,
       });
       if (user) {
-        login(localStorage.getItem('token') || '', { ...user, name: res.data.name, email: res.data.email });
+        login(token || localStorage.getItem('token') || '', {
+          ...user,
+          name: res.data.name,
+          email: res.data.email,
+          avatarUrl: res.data.avatarUrl !== undefined ? res.data.avatarUrl : avatarUrl,
+        });
       }
       setSuccess(true);
       setTimeout(() => setSuccess(false), 3000);
@@ -130,6 +149,25 @@ export const Profile: React.FC = () => {
     } finally {
       setSaving(false);
     }
+  };
+
+  const handleSaveAvatar = async (nextAvatarUrl: string | null) => {
+    if (!user?.id) return;
+    setError(null);
+    setSuccess(false);
+    const res = await api.patch('/users/' + user.id, {
+      avatarUrl: nextAvatarUrl,
+    });
+    const updatedAvatarUrl = res.data?.avatarUrl ?? null;
+    setAvatarUrl(updatedAvatarUrl);
+    login(token || localStorage.getItem('token') || '', {
+      ...user,
+      name: res.data?.name ?? user.name,
+      email: res.data?.email ?? user.email,
+      avatarUrl: updatedAvatarUrl,
+    });
+    setSuccess(true);
+    setTimeout(() => setSuccess(false), 3000);
   };
 
   const handleGenerateKey = async () => {
@@ -540,7 +578,21 @@ export const Profile: React.FC = () => {
         <aside className="space-y-6 lg:col-span-4">
           <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm">
             <div className="flex items-center gap-4">
-              <UserAvatar name={formData.name} email={formData.email} size="lg" />
+              <button
+                type="button"
+                onClick={() => setShowAvatarEditor(true)}
+                aria-label={zh ? '修改头像' : 'Change avatar'}
+                title={zh ? '点击修改头像' : 'Click to change avatar'}
+                className="group relative shrink-0 rounded-full focus:outline-none focus:ring-2 focus:ring-blue-500/40 focus:ring-offset-2"
+              >
+                <UserAvatar name={formData.name} email={formData.email} avatarUrl={avatarUrl} size="lg" />
+                <span className="absolute inset-0 flex items-center justify-center rounded-full bg-gray-900/45 text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">
+                  <Camera size={18} />
+                </span>
+                <span className="absolute -bottom-0.5 -right-0.5 flex h-6 w-6 items-center justify-center rounded-full border-2 border-white bg-blue-600 text-white shadow-xs transition group-hover:bg-blue-700">
+                  <Camera size={11} />
+                </span>
+              </button>
               <div className="min-w-0 flex-1">
                 <h2 className="truncate text-lg font-bold text-gray-900">
                   {formData.name || t('profile.unnamed')}
@@ -619,13 +671,23 @@ export const Profile: React.FC = () => {
         <div className="space-y-6 lg:col-span-8">
           {/* Card 1: Basic Profile Information */}
           <section className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
-            <div className="border-b border-gray-100 px-6 py-4">
-              <h2 className="text-base font-semibold text-gray-900">
-                {zh ? '基本资料' : 'Basic Profile'}
-              </h2>
-              <p className="mt-0.5 text-xs text-gray-500">
-                {zh ? '更新在协作空间与修订历史中显示的昵称和联系邮箱' : 'Update your display name and email shown across spaces and revision history'}
-              </p>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-gray-100 px-6 py-4">
+              <div>
+                <h2 className="text-base font-semibold text-gray-900">
+                  {zh ? '基本资料' : 'Basic Profile'}
+                </h2>
+                <p className="mt-0.5 text-xs text-gray-500">
+                  {zh ? '更新在协作空间与修订历史中显示的头像、昵称和联系邮箱' : 'Update your avatar, display name, and email shown across spaces and revision history'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAvatarEditor(true)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-gray-200 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:border-blue-300 hover:text-blue-600 transition"
+              >
+                <Camera size={14} />
+                {zh ? '修改头像' : 'Change avatar'}
+              </button>
             </div>
 
             <form onSubmit={handleSave}>
@@ -852,6 +914,17 @@ export const Profile: React.FC = () => {
           </section>
         </div>
       </div>
+
+      {showAvatarEditor ? (
+        <AvatarEditorModal
+          name={formData.name}
+          email={formData.email}
+          currentAvatarUrl={avatarUrl}
+          zh={zh}
+          onSave={handleSaveAvatar}
+          onClose={() => setShowAvatarEditor(false)}
+        />
+      ) : null}
 
       {showKeyConfirm ? (
         <ModalDialog

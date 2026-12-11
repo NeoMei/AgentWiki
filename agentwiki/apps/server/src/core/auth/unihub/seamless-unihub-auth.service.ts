@@ -723,6 +723,7 @@ export class SeamlessUniHubAuthService {
       id: string;
       email: string;
       name: string | null;
+      avatarUrl?: string | null;
       type: string;
       platformRole: string;
       authVersion: number;
@@ -787,6 +788,7 @@ export class SeamlessUniHubAuthService {
         id: localUser.id,
         email: publicEmail || localUser.email,
         name: localUser.name || centralUser.name || maskPhoneDisplay(centralUser.phone) || '天枢用户',
+        avatarUrl: localUser.avatarUrl ?? null,
         phone: maskPhoneDisplay(centralUser.phone),
         type: localUser.type,
         platformRole: localUser.platformRole,
