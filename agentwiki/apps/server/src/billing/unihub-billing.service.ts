@@ -304,14 +304,44 @@ export class UniHubBillingService implements OnModuleInit {
       );
     }
 
-    // Invalidate quota cache immediately so newly purchased tier limits take effect right away.
-    this.quota?.invalidateUser(localUserId);
-
     // Ensure managed key is ready after purchase (e.g., when enterprise seat becomes active).
     void this.managedKeys.ensureManagedApiKeyForUser(localUserId, { unihubSid }).catch(() => undefined);
 
-    const store = await this.getStoreSummary(localUserId, unihubSid).catch(() => null);
-    return { order: res.data, store };
+    // UniHub fulfills checkout entitlements asynchronously via its billing_outbox worker (~300-800ms).
+    // Poll briefly so the returned store snapshot already reflects the granted subscription, quota, and credits.
+    const orderId = typeof res.data?.order?.id === 'string' ? res.data.order.id : null;
+    const isOrderFulfilled = (summary: Awaited<ReturnType<UniHubBillingService['getStoreSummary']>> | null) => {
+      if (!summary || summary.authRequired) return true;
+      if (!orderId) return true;
+      const matched = Array.isArray(summary.orders)
+        ? summary.orders.find((item: any) => item?.id === orderId)
+        : null;
+      if (!matched) return true;
+      return matched.grantStatus !== 'pending';
+    };
+
+    const retryDelaysMs = [350, 500, 750, 1000, 1200];
+    let store: Awaited<ReturnType<UniHubBillingService['getStoreSummary']>> | null = null;
+    let fulfillmentPending = false;
+    for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+      if (attempt > 0) {
+        await new Promise((resolve) => setTimeout(resolve, retryDelaysMs[attempt - 1]));
+      }
+      this.quota?.invalidateUser(localUserId);
+      store = await this.getStoreSummary(localUserId, unihubSid).catch(() => null);
+      if (isOrderFulfilled(store)) {
+        fulfillmentPending = false;
+        break;
+      }
+      fulfillmentPending = true;
+    }
+
+    if (fulfillmentPending) {
+      // Do not keep a pre-fulfillment Free snapshot cached while the outbox worker finishes.
+      this.quota?.invalidateUser(localUserId);
+    }
+
+    return { order: res.data, store, fulfillmentPending };
   }
 
   async setSubscriptionAutoRenew(

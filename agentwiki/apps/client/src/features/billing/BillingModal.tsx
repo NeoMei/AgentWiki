@@ -70,9 +70,17 @@ export const BillingModal: React.FC<{
   const [loadingActivity, setLoadingActivity] = useState(false);
 
   const pollTimerRef = useRef<number | null>(null);
+  const fulfillTimerRef = useRef<number | null>(null);
   const initialTokenRef = useRef<string | null>(token);
   const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
   const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
+
+  useEffect(() => () => {
+    if (fulfillTimerRef.current) {
+      window.clearInterval(fulfillTimerRef.current);
+      fulfillTimerRef.current = null;
+    }
+  }, []);
 
   const getOrCreateCheckoutKey = (versionId: string, tierId: string): string => {
     const existing = checkoutIntentRef.current;
@@ -225,19 +233,56 @@ export const BillingModal: React.FC<{
         idempotencyKey,
       });
       checkoutIntentRef.current = null;
+      const latestStore = res.data?.store || (await loadStore(true));
       if (res.data?.store) {
         setStore(res.data.store);
         onStoreUpdated(res.data.store);
-      } else {
-        await loadStore(true);
       }
       setPendingCard(null);
-      setSuccessMsg(
-        zh
-          ? `已成功${isUpgrade ? '升级至' : '开通'}「${cardName}」，套餐配额与 AI 积分已实时生效！`
-          : `${isUpgrade ? 'Upgraded to' : 'Purchased'} "${cardName}" successfully. Quotas and credits are active immediately!`,
-      );
       setTab('plans');
+
+      const orderId = res.data?.order?.order?.id || res.data?.order?.id || null;
+      const stillPending = Boolean(
+        res.data?.fulfillmentPending
+        || (orderId && latestStore?.orders?.some((o: any) => o?.id === orderId && o?.grantStatus === 'pending')),
+      );
+
+      if (stillPending) {
+        setSuccessMsg(
+          zh
+            ? `订单已支付，正在同步「${cardName}」套餐配额与 AI 积分…`
+            : `Order paid. Syncing "${cardName}" quotas and credits...`,
+        );
+        if (fulfillTimerRef.current) {
+          window.clearInterval(fulfillTimerRef.current);
+          fulfillTimerRef.current = null;
+        }
+        let checks = 0;
+        fulfillTimerRef.current = window.setInterval(async () => {
+          checks += 1;
+          const refreshed = await loadStore(true);
+          const done = !orderId || !refreshed?.orders?.some((o: any) => o?.id === orderId && o?.grantStatus === 'pending');
+          if (done || checks >= 10) {
+            if (fulfillTimerRef.current) {
+              window.clearInterval(fulfillTimerRef.current);
+              fulfillTimerRef.current = null;
+            }
+            if (done) {
+              setSuccessMsg(
+                zh
+                  ? `已成功${isUpgrade ? '升级至' : '开通'}「${cardName}」，套餐配额与 AI 积分已实时生效！`
+                  : `${isUpgrade ? 'Upgraded to' : 'Purchased'} "${cardName}" successfully. Quotas and credits are active immediately!`,
+              );
+            }
+          }
+        }, 1_500);
+      } else {
+        setSuccessMsg(
+          zh
+            ? `已成功${isUpgrade ? '升级至' : '开通'}「${cardName}」，套餐配额与 AI 积分已实时生效！`
+            : `${isUpgrade ? 'Upgraded to' : 'Purchased'} "${cardName}" successfully. Quotas and credits are active immediately!`,
+        );
+      }
     } catch (err: any) {
       const status = Number(err?.response?.status || 0);
       if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
