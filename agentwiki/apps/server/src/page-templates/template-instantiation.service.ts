@@ -1,4 +1,4 @@
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import {
   type CompositeTemplateDefinition,
@@ -7,6 +7,7 @@ import {
 import { createHash, randomUUID } from 'crypto';
 import { AuthorizationService, type Principal } from '../core/authorization/authorization.service';
 import { BusinessException } from '../core/filters/business-error';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import type { StructuralPageChange, SpaceTreeLockedTransaction } from '../core/sync/space-revision-writer.service';
 import { ContentTreeService } from '../content-tree/content-tree.service';
 import { ContentTreeConflict, ContentTreeError } from '../content-tree/content-tree.types';
@@ -121,6 +122,7 @@ export class TemplateInstantiationService {
     private readonly catalog: CompositeTemplateCatalogService,
     private readonly runExpansion: RunExpansionService,
     private readonly pageBindings: PageAgentBindingService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async instantiate(
@@ -193,6 +195,10 @@ export class TemplateInstantiationService {
     if (!version) throw new BusinessException('PAGE_TEMPLATE_VERSION_NOT_FOUND');
     const locale = resolved.locale;
     const nodes = expandTemplateDefinition(resolved.definition, locale, { rootName: input.rootName });
+    const newPageCount = nodes.filter((node) => node.kind === 'page').length;
+    if (newPageCount > 0) {
+      await this.quota?.assertCanCreatePages(spaceId, newPageCount, principal.userId, tx);
+    }
     const selected = input.collaborationEnabled
       ? selectCompositeCollaboration(resolved.definition, input.enabledTaskNodeIds)
       : null;

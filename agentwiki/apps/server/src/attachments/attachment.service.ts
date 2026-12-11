@@ -113,6 +113,7 @@ const MIME_EXTENSION = new Map([
 ]);
 
 export interface AttachmentContent {
+  spaceId: string;
   stream: NodeJS.ReadableStream;
   mimeType: string;
   sizeBytes: bigint;
@@ -385,6 +386,12 @@ export class AttachmentService {
         if ((active._sum.sizeBytes ?? 0n) + addedBytes > this.config.maxSpaceBytes) {
           throw new BusinessException('RESOURCE_CONFLICT', 'Space attachment quota exceeded');
         }
+        await this.quota?.assertCanUploadAttachments(
+          spaceId,
+          additions.map((item) => item.sizeBytes),
+          principal.userId,
+          tx,
+        );
 
         // An active source row keeps the shared blob reachable while both Space locks are held.
         for (const original of additions) {
@@ -654,6 +661,7 @@ export class AttachmentService {
       throw error;
     }
     return {
+      spaceId: attachment.spaceId,
       stream,
       mimeType: attachment.mimeType,
       sizeBytes: attachment.sizeBytes,

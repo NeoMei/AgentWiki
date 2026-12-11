@@ -30,6 +30,8 @@ export interface BillingQuotaSummary {
     storageBytes: number;
     storageMb: number;
     agentsCount: number;
+    bandwidthUsedBytes?: number;
+    bandwidthUsedGb?: number;
   };
 }
 

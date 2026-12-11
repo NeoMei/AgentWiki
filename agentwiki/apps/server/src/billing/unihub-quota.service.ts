@@ -1,9 +1,10 @@
-import { Injectable } from '@nestjs/common';
-import { SpaceAttachmentStatus } from '@prisma/client';
+import { Injectable, Optional } from '@nestjs/common';
+import { Prisma, SpaceAttachmentStatus } from '@prisma/client';
 import { SeamlessUniHubClient } from '../core/auth/unihub/seamless-unihub-client';
 import { UniHubSessionService } from '../core/auth/unihub/unihub-session.service';
 import { BusinessException } from '../core/filters/business-error';
 import { PrismaService } from '../database/prisma.service';
+import { RedisService } from '../database/redis.service';
 
 export type PlanTier = 'free' | 'plus' | 'pro' | 'enterprise';
 
@@ -24,6 +25,8 @@ export interface AccountQuotaUsage {
   storageBytes: number;
   storageMb: number;
   agentsCount: number;
+  bandwidthUsedBytes: number;
+  bandwidthUsedGb: number;
 }
 
 export interface AccountQuotaSummary {
@@ -41,11 +44,33 @@ export interface ActiveSubscriptionEntitlementSource {
   seatCount?: number | null;
   name?: string | null;
   current?: boolean;
+  periodEnd?: string | null;
   entitlementKeys?: unknown;
 }
 
+export interface BandwidthEvaluation {
+  throttled: boolean;
+  usedBytes: number;
+  limitBytes: number | null;
+  throttleBytesPerSec: number;
+}
+
+export interface HistoryRetentionWindow {
+  cutoff: Date | null;
+  historyDays: number | null;
+  tier: PlanTier;
+  tierName: string;
+}
+
 const MIB = 1024 * 1024;
+const GIB = 1024 * 1024 * 1024;
 const QUOTA_CACHE_TTL_MS = 60_000;
+const PERSISTENT_QUOTA_PREFIX = 'unihub:quota:owner:';
+const PERSISTENT_QUOTA_MAX_TTL_SECONDS = 31 * 24 * 60 * 60;
+const PERSISTENT_QUOTA_MIN_TTL_SECONDS = 300;
+const BANDWIDTH_KEY_PREFIX = 'unihub:bandwidth:';
+const BANDWIDTH_WINDOW_TTL_SECONDS = 40 * 24 * 60 * 60;
+export const BANDWIDTH_THROTTLE_BYTES_PER_SEC = 200 * 1024; // 200 KB/s soft throttle on overage
 
 export const TIER_DISPLAY_NAMES: Record<PlanTier, string> = {
   free: '免费体验版',
@@ -127,13 +152,14 @@ export function inferTierFromTierId(tierId?: string | null): PlanTier {
 
 export function resolveQuotaFromSubscription(
   activeSub?: ActiveSubscriptionEntitlementSource | null,
-): { tier: PlanTier; tierName: string; seatCount: number; limits: AccountQuotaLimits } {
+): { tier: PlanTier; tierName: string; seatCount: number; limits: AccountQuotaLimits; periodEnd: string | null } {
   if (!activeSub) {
     return {
       tier: 'free',
       tierName: TIER_DISPLAY_NAMES.free,
       seatCount: 1,
       limits: { ...DEFAULT_TIER_LIMITS.free },
+      periodEnd: null,
     };
   }
 
@@ -180,11 +206,16 @@ export function resolveQuotaFromSubscription(
     base.maxBandwidthGb = (DEFAULT_TIER_LIMITS.enterprise.maxBandwidthGb ?? 50) * seatCount;
   }
 
+  const periodEnd = typeof activeSub.periodEnd === 'string' && Number.isFinite(Date.parse(activeSub.periodEnd))
+    ? activeSub.periodEnd
+    : null;
+
   return {
     tier,
     tierName: TIER_DISPLAY_NAMES[tier],
     seatCount,
     limits: base,
+    periodEnd,
   };
 }
 
@@ -194,7 +225,25 @@ interface ResolvedQuotaState {
   tierName: string;
   seatCount: number;
   limits: AccountQuotaLimits;
+  periodEnd: string | null;
   expiresAt: number;
+}
+
+interface PersistedQuotaSnapshot {
+  tier: PlanTier;
+  tierName: string;
+  seatCount: number;
+  limits: AccountQuotaLimits;
+  periodEnd: string | null;
+  syncedAt: number;
+}
+
+type DbClient = PrismaService | Prisma.TransactionClient;
+
+function currentMonthBucket(now = new Date()): string {
+  const year = now.getUTCFullYear();
+  const month = String(now.getUTCMonth() + 1).padStart(2, '0');
+  return `${year}-${month}`;
 }
 
 @Injectable()
@@ -205,15 +254,82 @@ export class UniHubQuotaService {
     private readonly prisma: PrismaService,
     private readonly client: SeamlessUniHubClient,
     private readonly sessions: UniHubSessionService,
+    @Optional() private readonly redis?: RedisService,
   ) {}
 
   invalidateUser(userId: string) {
     this.cache.delete(userId);
   }
 
+  private persistKey(userId: string): string {
+    return `${PERSISTENT_QUOTA_PREFIX}${userId}`;
+  }
+
+  private bandwidthKey(ownerId: string, now = new Date()): string {
+    return `${BANDWIDTH_KEY_PREFIX}${ownerId}:${currentMonthBucket(now)}`;
+  }
+
+  private async writePersistedQuota(userId: string, state: ResolvedQuotaState): Promise<void> {
+    if (!this.redis) return;
+    if (state.tier === 'free') {
+      await this.redis.del(this.persistKey(userId));
+      return;
+    }
+    const now = Date.now();
+    let ttlSeconds = PERSISTENT_QUOTA_MAX_TTL_SECONDS;
+    if (state.periodEnd) {
+      const remainingSeconds = Math.ceil((Date.parse(state.periodEnd) - now) / 1000);
+      if (remainingSeconds <= 0) {
+        await this.redis.del(this.persistKey(userId));
+        return;
+      }
+      ttlSeconds = Math.min(
+        PERSISTENT_QUOTA_MAX_TTL_SECONDS,
+        Math.max(PERSISTENT_QUOTA_MIN_TTL_SECONDS, remainingSeconds),
+      );
+    }
+    const payload: PersistedQuotaSnapshot = {
+      tier: state.tier,
+      tierName: state.tierName,
+      seatCount: state.seatCount,
+      limits: state.limits,
+      periodEnd: state.periodEnd,
+      syncedAt: now,
+    };
+    await this.redis.set(this.persistKey(userId), JSON.stringify(payload), ttlSeconds);
+  }
+
+  private async readPersistedQuota(userId: string): Promise<ResolvedQuotaState | null> {
+    if (!this.redis) return null;
+    const raw = await this.redis.get(this.persistKey(userId));
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw) as PersistedQuotaSnapshot;
+      if (!parsed || !parsed.tier || !parsed.limits) return null;
+      if (parsed.periodEnd && Date.parse(parsed.periodEnd) <= Date.now()) {
+        void this.redis.del(this.persistKey(userId)).catch(() => undefined);
+        return null;
+      }
+      const state: ResolvedQuotaState = {
+        enforced: true,
+        tier: parsed.tier,
+        tierName: parsed.tierName || TIER_DISPLAY_NAMES[parsed.tier] || TIER_DISPLAY_NAMES.free,
+        seatCount: Math.max(1, Number(parsed.seatCount) || 1),
+        limits: parsed.limits,
+        periodEnd: parsed.periodEnd ?? null,
+        expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
+      };
+      this.cache.set(userId, state);
+      return state;
+    } catch {
+      return null;
+    }
+  }
+
   primeFromActiveSubscriptions(
     userId: string,
     activeSubscriptions: ActiveSubscriptionEntitlementSource[],
+    options: { persist?: boolean } = { persist: true },
   ): ResolvedQuotaState {
     if (!this.client.enabled) {
       return {
@@ -222,6 +338,7 @@ export class UniHubQuotaService {
         tierName: '自托管模式',
         seatCount: 1,
         limits: { ...UNLIMITED_LIMITS },
+        periodEnd: null,
         expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
       };
     }
@@ -233,6 +350,9 @@ export class UniHubQuotaService {
       expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
     };
     this.cache.set(userId, state);
+    if (options.persist !== false) {
+      void this.writePersistedQuota(userId, state).catch(() => undefined);
+    }
     return state;
   }
 
@@ -252,6 +372,7 @@ export class UniHubQuotaService {
         tierName: '自托管模式',
         seatCount: 1,
         limits: { ...UNLIMITED_LIMITS },
+        periodEnd: null,
         expiresAt: Date.now() + QUOTA_CACHE_TTL_MS,
       };
     }
@@ -267,7 +388,10 @@ export class UniHubQuotaService {
         : (await this.sessions.readActiveSeamlessSessionForUser(userId))?.session ?? null;
 
       if (!session?.accessToken) {
-        return this.primeFromActiveSubscriptions(userId, []);
+        // Offline owner fallback: preserve valid paid tier persisted in Redis until periodEnd.
+        const persisted = await this.readPersistedQuota(userId);
+        if (persisted) return persisted;
+        return this.primeFromActiveSubscriptions(userId, [], { persist: false });
       }
 
       const res = await this.client.request<{ memberships?: ActiveSubscriptionEntitlementSource[] }>(
@@ -276,16 +400,21 @@ export class UniHubQuotaService {
       );
 
       if (res.status === 401) {
-        return this.primeFromActiveSubscriptions(userId, []);
+        const persisted = await this.readPersistedQuota(userId);
+        if (persisted) return persisted;
+        return this.primeFromActiveSubscriptions(userId, [], { persist: false });
       }
       if (!res.ok || !res.data) {
         if (cached) return cached;
+        const persisted = await this.readPersistedQuota(userId);
+        if (persisted) return persisted;
         return {
           enforced: false,
           tier: 'free',
           tierName: TIER_DISPLAY_NAMES.free,
           seatCount: 1,
           limits: { ...UNLIMITED_LIMITS },
+          periodEnd: null,
           expiresAt: Date.now() + 10_000,
         };
       }
@@ -297,15 +426,109 @@ export class UniHubQuotaService {
       );
     } catch {
       if (cached) return cached;
+      const persisted = await this.readPersistedQuota(userId);
+      if (persisted) return persisted;
       return {
         enforced: false,
         tier: 'free',
         tierName: TIER_DISPLAY_NAMES.free,
         seatCount: 1,
         limits: { ...UNLIMITED_LIMITS },
+        periodEnd: null,
         expiresAt: Date.now() + 10_000,
       };
     }
+  }
+
+  async getMonthlyBandwidthBytes(ownerId: string): Promise<number> {
+    if (!this.redis) return 0;
+    const raw = await this.redis.get(this.bandwidthKey(ownerId));
+    const parsed = raw ? Number(raw) : 0;
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+  }
+
+  async recordAndEvaluateBandwidth(
+    spaceId: string,
+    bytes: bigint | number,
+    actingUserId?: string,
+  ): Promise<BandwidthEvaluation> {
+    const safeBytes = Math.max(0, Number(bytes) || 0);
+    if (!this.client.enabled || safeBytes === 0) {
+      return {
+        throttled: false,
+        usedBytes: 0,
+        limitBytes: null,
+        throttleBytesPerSec: BANDWIDTH_THROTTLE_BYTES_PER_SEC,
+      };
+    }
+
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    if (!ownerId) {
+      return {
+        throttled: false,
+        usedBytes: 0,
+        limitBytes: null,
+        throttleBytesPerSec: BANDWIDTH_THROTTLE_BYTES_PER_SEC,
+      };
+    }
+
+    const state = await this.resolveQuotaForUser(ownerId);
+    const limitBytes = state.enforced && state.limits.maxBandwidthGb !== null
+      ? state.limits.maxBandwidthGb * GIB
+      : null;
+
+    const usedBytes = this.redis
+      ? (await this.redis.incrementByWithWindow(
+          this.bandwidthKey(ownerId),
+          safeBytes,
+          BANDWIDTH_WINDOW_TTL_SECONDS,
+        )) ?? safeBytes
+      : safeBytes;
+
+    return {
+      throttled: limitBytes !== null && usedBytes > limitBytes,
+      usedBytes,
+      limitBytes,
+      throttleBytesPerSec: BANDWIDTH_THROTTLE_BYTES_PER_SEC,
+    };
+  }
+
+  async getHistoryCutoffDate(
+    spaceId: string,
+    actingUserId?: string,
+  ): Promise<HistoryRetentionWindow> {
+    if (!this.client.enabled) {
+      return {
+        cutoff: null,
+        historyDays: null,
+        tier: 'enterprise',
+        tierName: '自托管模式',
+      };
+    }
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    if (!ownerId) {
+      return {
+        cutoff: null,
+        historyDays: null,
+        tier: 'free',
+        tierName: TIER_DISPLAY_NAMES.free,
+      };
+    }
+    const state = await this.resolveQuotaForUser(ownerId);
+    if (!state.enforced || state.limits.historyDays === null) {
+      return {
+        cutoff: null,
+        historyDays: null,
+        tier: state.tier,
+        tierName: state.tierName,
+      };
+    }
+    return {
+      cutoff: new Date(Date.now() - state.limits.historyDays * 24 * 60 * 60 * 1000),
+      historyDays: state.limits.historyDays,
+      tier: state.tier,
+      tierName: state.tierName,
+    };
   }
 
   async getOwnerUsage(userId: string): Promise<AccountQuotaUsage> {
@@ -315,7 +538,7 @@ export class UniHubQuotaService {
     });
     const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
 
-    const [totalPagesCount, storageAgg, agentsCount] = await Promise.all([
+    const [totalPagesCount, storageAgg, agentsCount, bandwidthUsedBytes] = await Promise.all([
       ownedSpaceIds.length > 0
         ? this.prisma.page.count({
             where: { spaceId: { in: ownedSpaceIds }, deletedAt: null },
@@ -330,6 +553,7 @@ export class UniHubQuotaService {
       this.prisma.agent.count({
         where: { ownerId: userId, revokedAt: null, status: { not: 'archived' } },
       }),
+      this.getMonthlyBandwidthBytes(userId),
     ]);
 
     const storageBytes = Number(storageAgg._sum.sizeBytes ?? 0n);
@@ -339,6 +563,8 @@ export class UniHubQuotaService {
       storageBytes,
       storageMb: Number((storageBytes / MIB).toFixed(2)),
       agentsCount,
+      bandwidthUsedBytes,
+      bandwidthUsedGb: Number((bandwidthUsedBytes / GIB).toFixed(3)),
     };
   }
 
@@ -359,8 +585,12 @@ export class UniHubQuotaService {
     };
   }
 
-  private async resolveSpaceOwnerId(spaceId: string, fallbackUserId?: string): Promise<string | null> {
-    const owner = await this.prisma.spaceMember.findFirst({
+  private async resolveSpaceOwnerId(
+    spaceId: string,
+    fallbackUserId?: string,
+    db: DbClient = this.prisma,
+  ): Promise<string | null> {
+    const owner = await db.spaceMember.findFirst({
       where: { spaceId, role: 'owner' },
       orderBy: { createdAt: 'asc' },
       select: { userId: true },
@@ -392,16 +622,21 @@ export class UniHubQuotaService {
     }
   }
 
-  async assertCanCreatePages(spaceId: string, deltaCount = 1, actingUserId?: string): Promise<void> {
+  async assertCanCreatePages(
+    spaceId: string,
+    deltaCount = 1,
+    actingUserId?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
     if (!this.client.enabled || deltaCount <= 0) return;
-    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId, db);
     if (!ownerId) return;
 
     const state = await this.resolveQuotaForUser(ownerId);
     if (!state.enforced) return;
 
     if (state.limits.maxPagesPerSpace !== null) {
-      const spacePages = await this.prisma.page.count({
+      const spacePages = await db.page.count({
         where: { spaceId, deletedAt: null },
       });
       if (spacePages + deltaCount > state.limits.maxPagesPerSpace) {
@@ -422,13 +657,13 @@ export class UniHubQuotaService {
     }
 
     if (state.limits.maxTotalPages !== null) {
-      const ownedSpaceRows = await this.prisma.spaceMember.findMany({
+      const ownedSpaceRows = await db.spaceMember.findMany({
         where: { userId: ownerId, role: 'owner', space: { deletedAt: null } },
         select: { spaceId: true },
       });
       const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
       const totalPages = ownedSpaceIds.length > 0
-        ? await this.prisma.page.count({
+        ? await db.page.count({
             where: { spaceId: { in: ownedSpaceIds }, deletedAt: null },
           })
         : 0;
@@ -478,18 +713,29 @@ export class UniHubQuotaService {
     spaceId: string,
     fileSizeBytes: bigint | number,
     actingUserId?: string,
+    db: DbClient = this.prisma,
   ): Promise<void> {
-    if (!this.client.enabled) return;
-    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId);
+    await this.assertCanUploadAttachments(spaceId, [BigInt(fileSizeBytes)], actingUserId, db);
+  }
+
+  async assertCanUploadAttachments(
+    spaceId: string,
+    fileSizes: Array<bigint | number>,
+    actingUserId?: string,
+    db: DbClient = this.prisma,
+  ): Promise<void> {
+    if (!this.client.enabled || fileSizes.length === 0) return;
+    const ownerId = await this.resolveSpaceOwnerId(spaceId, actingUserId, db);
     if (!ownerId) return;
 
     const state = await this.resolveQuotaForUser(ownerId);
     if (!state.enforced) return;
 
-    const sizeBytes = BigInt(fileSizeBytes);
+    const normalized = fileSizes.map((size) => BigInt(size));
     if (state.limits.maxFileMb !== null) {
       const maxFileBytes = BigInt(state.limits.maxFileMb) * BigInt(MIB);
-      if (sizeBytes > maxFileBytes) {
+      const oversized = normalized.find((size) => size > maxFileBytes);
+      if (oversized !== undefined) {
         throw new BusinessException(
           'QUOTA_FILE_SIZE_EXCEEDED',
           `当前方案（${state.tierName}）单个附件最大支持 ${state.limits.maxFileMb} MB，请升级套餐或压缩文件后上传`,
@@ -497,7 +743,7 @@ export class UniHubQuotaService {
             tier: state.tier,
             tierName: state.tierName,
             resource: 'file_size_mb',
-            currentBytes: Number(sizeBytes),
+            currentBytes: Number(oversized),
             limitMb: state.limits.maxFileMb,
             upgradeRequired: true,
           },
@@ -506,20 +752,21 @@ export class UniHubQuotaService {
     }
 
     if (state.limits.maxStorageMb !== null) {
-      const ownedSpaceRows = await this.prisma.spaceMember.findMany({
+      const totalAdding = normalized.reduce((acc, size) => acc + size, 0n);
+      const ownedSpaceRows = await db.spaceMember.findMany({
         where: { userId: ownerId, role: 'owner', space: { deletedAt: null } },
         select: { spaceId: true },
       });
       const ownedSpaceIds = ownedSpaceRows.map((row) => row.spaceId);
       const storageAgg = ownedSpaceIds.length > 0
-        ? await this.prisma.spaceAttachment.aggregate({
+        ? await db.spaceAttachment.aggregate({
             where: { spaceId: { in: ownedSpaceIds }, status: SpaceAttachmentStatus.active },
             _sum: { sizeBytes: true },
           })
         : { _sum: { sizeBytes: 0n } };
       const usedBytes = storageAgg._sum.sizeBytes ?? 0n;
       const limitBytes = BigInt(state.limits.maxStorageMb) * BigInt(MIB);
-      if (usedBytes + sizeBytes > limitBytes) {
+      if (usedBytes + totalAdding > limitBytes) {
         const usedMb = Number((Number(usedBytes) / MIB).toFixed(2));
         throw new BusinessException(
           'QUOTA_STORAGE_LIMIT_EXCEEDED',

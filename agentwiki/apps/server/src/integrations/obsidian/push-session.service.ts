@@ -2,6 +2,7 @@ import { sourceGenerationInvalidation } from '../../core/page/source-generation'
 import { Injectable, Logger, Optional } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 import {
   batchHash,
   canonicalBytes,
@@ -97,6 +98,7 @@ export class PushSessionService {
     @Optional() private readonly graphMaintenance?: GraphMaintenance,
     @Optional() private readonly syncCapabilities?: SyncCapabilitiesService,
     @Optional() private readonly v3Writer?: SyncV3RevisionWriterService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async create(principal: HumanDevicePrincipal, spaceId: string, input: {
@@ -1493,6 +1495,7 @@ export class PushSessionService {
           throw new SyncApiException('BASE_STALE', 'Page changed during finalize');
         }
       } else {
+        await this.quota?.assertCanCreatePages(spaceId, 1, userId, tx);
         await tx.page.create({
           data: {
             id: pageId,

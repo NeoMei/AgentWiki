@@ -504,9 +504,13 @@ export class PageService {
   }
 
   async getVersionHistory(pageId: string) {
-    await this.requirePage(pageId);
+    const page = await this.requirePage(pageId);
+    const retention = await this.quota?.getHistoryCutoffDate(page.spaceId);
     const versions = await this.prisma.pageVersion.findMany({
-      where: { pageId },
+      where: {
+        pageId,
+        ...(retention?.cutoff ? { createdAt: { gte: retention.cutoff } } : {}),
+      },
       include: { author: { select: AUTHOR_SELECT } },
       orderBy: { createdAt: 'desc' },
     });
@@ -523,6 +527,7 @@ export class PageService {
     principal: Principal,
   ) {
     const visiblePage = await this.requirePage(pageId);
+    const retention = await this.quota?.getHistoryCutoffDate(visiblePage.spaceId, principal.userId);
 
     const restored = await this.prisma.$transaction(async (tx) => {
       await this.authorization.lockLiveHumanPrincipal(tx, principal);
@@ -539,6 +544,19 @@ export class PageService {
         where: { id: versionId, pageId },
       });
       if (!version) throw new NotFoundException('Version not found');
+      if (retention?.cutoff && version.createdAt < retention.cutoff) {
+        throw new BusinessException(
+          'QUOTA_HISTORY_LIMIT_EXCEEDED',
+          `当前方案（${retention.tierName}）仅支持回溯最近 ${retention.historyDays} 天的版本历史，请升级套餐以恢复更早版本`,
+          {
+            tier: retention.tier,
+            tierName: retention.tierName,
+            resource: 'history_days',
+            limitDays: retention.historyDays,
+            upgradeRequired: true,
+          },
+        );
+      }
       const page = await tx.page.findUnique({
         where: { id: pageId, deletedAt: null },
       });

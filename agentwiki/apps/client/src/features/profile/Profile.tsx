@@ -276,7 +276,9 @@ export const Profile: React.FC = () => {
           limit: quota.limits.maxAgents,
           display: `${quota.usage.agentsCount} / ${quota.limits.maxAgents ?? (zh ? '不限' : '∞')}`,
           sub: quota.limits.maxBandwidthGb
-            ? (zh ? `月流量保障 ${quota.limits.maxBandwidthGb} GB` : `${quota.limits.maxBandwidthGb} GB/mo traffic`)
+            ? (zh
+                ? `本月已用流量 ${quota.usage.bandwidthUsedGb ?? 0} / ${quota.limits.maxBandwidthGb} GB`
+                : `Traffic ${quota.usage.bandwidthUsedGb ?? 0} / ${quota.limits.maxBandwidthGb} GB/mo`)
             : undefined,
         },
       ]

@@ -1,7 +1,8 @@
 import { sourceGenerationInvalidation } from '../core/page/source-generation';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import {
   CONTENT_TREE_HARD_LIMITS,
   canonicalBytes,
@@ -330,6 +331,7 @@ export class ContentTreeService {
     private readonly prisma: PrismaService,
     private readonly revisionWriter: SpaceRevisionWriterService,
     private readonly syncPaths: ReadableSyncPathService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async listChildren(input: ListChildrenInput): Promise<ContentTreeListResult> {
@@ -1376,6 +1378,7 @@ export class ContentTreeService {
           lastModifiedAt: changedAt,
         } });
       } else {
+        await this.quota?.assertCanCreatePages(input.spaceId, 1, input.actor.userId, lockedTx);
         const pageId = randomUUID();
         await lockedTx.page.create({ data: {
           id: pageId, knowledgeKey: change.page.pageId, title: change.page.title,
