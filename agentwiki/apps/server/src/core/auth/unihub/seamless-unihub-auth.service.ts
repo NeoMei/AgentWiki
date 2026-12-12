@@ -518,6 +518,7 @@ export class SeamlessUniHubAuthService {
       preferredDisplayName?: string;
       auditAction: 'auth.login' | 'auth.register';
       meta?: { ip?: string; userAgent?: string };
+      appId?: string;
       sharedDeviceGrant?: boolean;
     },
   ) {
@@ -565,6 +566,7 @@ export class SeamlessUniHubAuthService {
         accessTier,
         auditAction: options.auditAction,
         meta: options.meta,
+        appId: options.appId,
         sharedDeviceGrant: options.sharedDeviceGrant,
       });
     }
@@ -587,6 +589,7 @@ export class SeamlessUniHubAuthService {
         accessTier,
         auditAction: options.auditAction,
         meta: options.meta,
+        appId: options.appId,
         sharedDeviceGrant: options.sharedDeviceGrant,
       });
     }
@@ -618,6 +621,7 @@ export class SeamlessUniHubAuthService {
             accessTier,
             auditAction: options.auditAction,
             meta: options.meta,
+            appId: options.appId,
             sharedDeviceGrant: options.sharedDeviceGrant,
           });
         }
@@ -702,6 +706,7 @@ export class SeamlessUniHubAuthService {
       accessTier,
       auditAction: options.auditAction,
       meta: options.meta,
+      appId: options.appId,
       sharedDeviceGrant: options.sharedDeviceGrant,
     });
   }
@@ -711,13 +716,30 @@ export class SeamlessUniHubAuthService {
     meta?: { ip?: string; userAgent?: string },
   ): Promise<{ status: 'ready'; handoffCode: string; expiresIn: number } | { status: 'legacy_password_required' }> {
     this.requireEnabled();
-    const accessToken = String(input.accessToken || '').trim();
-    if (!accessToken) {
+    const sourceAccessToken = String(input.accessToken || '').trim();
+    if (!sourceAccessToken) {
       throw new BadRequestException('缺少设备会话凭证');
     }
+    let exchanged: Awaited<ReturnType<UniHubSessionService['exchangeBearerForThisApp']>>;
+    try {
+      exchanged = await this.sessions.exchangeBearerForThisApp(sourceAccessToken);
+    } catch {
+      throw new BadGatewayException('兑换天枢应用专属会话凭证失败，请稍后重试');
+    }
+    if (!exchanged.ok) {
+      if (exchanged.status === 401) {
+        throw new UnauthorizedException('设备会话凭证已过期，请重新登录');
+      }
+      throw new BadGatewayException('兑换天枢应用专属会话凭证失败，请稍后重试');
+    }
     const outcome = await this.finalizeIssuedSession(
-      { accessToken },
-      { auditAction: 'auth.login', meta, sharedDeviceGrant: true },
+      { accessToken: exchanged.accessToken, expiresAt: exchanged.expiresAt },
+      {
+        auditAction: 'auth.login',
+        meta,
+        appId: exchanged.appId,
+        sharedDeviceGrant: !exchanged.exchanged,
+      },
     );
     if (!('access_token' in outcome) || outcome.status !== 'issued') {
       return { status: 'legacy_password_required' };
@@ -805,9 +827,10 @@ export class SeamlessUniHubAuthService {
     accessTier: string;
     auditAction: 'auth.login' | 'auth.register';
     meta?: { ip?: string; userAgent?: string };
+    appId?: string;
     sharedDeviceGrant?: boolean;
   }) {
-    const { localUser, accessToken, expiresAtMs, centralUser, accountId, accessTier, sharedDeviceGrant } = params;
+    const { localUser, accessToken, expiresAtMs, centralUser, accountId, accessTier, appId, sharedDeviceGrant } = params;
     const session = await this.sessions.openSeamlessSession({
       localUserId: localUser.id,
       centralUserId: centralUser.id,
@@ -815,6 +838,7 @@ export class SeamlessUniHubAuthService {
       accessTier,
       accessToken,
       expiresAtMs,
+      appId: appId ?? this.client.appId,
       ...(sharedDeviceGrant ? { sharedDeviceGrant: true } : {}),
     });
     const jwtToken = this.auth.signToken(

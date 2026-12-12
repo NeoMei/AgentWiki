@@ -300,4 +300,44 @@ describe('UniHubQuotaService', () => {
     expect(tx.spaceMember.count).toHaveBeenCalledTimes(1);
     expect(tx.agent.count).toHaveBeenCalledTimes(1);
   });
+
+  it('never overwrites persisted Plus quota with Free if upstream store response carries a foreign appId', async () => {
+    const store = new Map<string, string>();
+    const redis: any = {
+      get: jest.fn(async (k: string) => store.get(k) ?? null),
+      set: jest.fn(async (k: string, v: string) => { store.set(k, v); }),
+      del: jest.fn(async (k: string) => { store.delete(k); }),
+      incrementByWithWindow: jest.fn(async () => 0),
+    };
+    const { prisma, client, sessions } = makeMocks({
+      enabled: true,
+      spacesCount: 5,
+      storeResponse: {
+        ok: true,
+        status: 200,
+        data: {
+          appId: '909e1319-20f9-492c-a659-5d3d24bdcf9a', // foreign SuperWagie appId
+          memberships: [{ tierId: 'max_monthly', name: 'Max 月付', current: true }],
+        },
+      },
+    });
+    const svc = new UniHubQuotaService(prisma, client, sessions, redis);
+
+    // Seed valid Plus entitlement in Redis
+    svc.primeFromActiveSubscriptions('owner-1', [
+      {
+        tierId: 'plus_monthly',
+        tierRank: 10,
+        current: true,
+        periodEnd: new Date(Date.now() + 10 * 86_400_000).toISOString(),
+        entitlementKeys: ['tier=plus', 'quota:max_spaces=8'],
+      },
+    ]);
+    await new Promise((r) => setImmediate(r));
+    svc.invalidateUser('owner-1');
+
+    // Foreign-app response is ignored; persisted Plus quota (8 spaces) remains intact
+    await expect(svc.assertCanCreateSpace('owner-1', 'seamless.sid')).resolves.toBeUndefined();
+    expect(store.has('unihub:quota:owner:owner-1')).toBe(true);
+  });
 });

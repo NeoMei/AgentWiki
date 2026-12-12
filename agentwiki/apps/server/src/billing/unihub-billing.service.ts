@@ -32,6 +32,10 @@ export class UniHubBillingService implements OnModuleInit {
       this.seamlessAuth.registerOnSessionIssued((localUserId) => {
         void this.managedKeys.ensureManagedApiKeyForUser(localUserId).catch(() => undefined);
       });
+      this.sessions.registerOnSessionHealed((localUserId) => {
+        this.quota?.invalidateUser(localUserId);
+        void this.managedKeys.invalidateKeyForUser(localUserId).catch(() => undefined);
+      });
     }
   }
 
@@ -117,6 +121,10 @@ export class UniHubBillingService implements OnModuleInit {
         res.status || 502,
         'STORE_FETCH_FAILED',
       );
+    }
+    const storeAppId = typeof res.data?.appId === 'string' ? res.data.appId.trim().toLowerCase() : '';
+    if (storeAppId && storeAppId !== this.client.appId) {
+      return this.emptyAuthRequiredSummary();
     }
 
     // Warm up managed key asynchronously whenever a paid user opens the workspace/store.

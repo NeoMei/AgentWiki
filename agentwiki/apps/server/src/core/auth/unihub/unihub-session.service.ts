@@ -18,11 +18,15 @@ export interface SeamlessSessionRecord {
   accessToken: string;
   expiresAtMs: number;
   lastVerifiedAtMs: number;
+  appId?: string;
   sharedDeviceGrant?: boolean;
 }
 
 @Injectable()
 export class UniHubSessionService {
+  private readonly onSessionHealedHooks: Array<(localUserId: string) => void> = [];
+  private readonly healingInFlight = new Map<string, Promise<SeamlessSessionRecord | null>>();
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly client: UniHubClient,
@@ -30,6 +34,45 @@ export class UniHubSessionService {
     @Optional() private readonly redis?: RedisService,
     @Optional() private readonly seamless?: SeamlessUniHubClient,
   ) {}
+
+  registerOnSessionHealed(hook: (localUserId: string) => void) {
+    this.onSessionHealedHooks.push(hook);
+  }
+
+  async exchangeBearerForThisApp(
+    accessToken: string,
+  ): Promise<
+    | { ok: true; accessToken: string; appId: string; expiresAt?: string; exchanged: boolean }
+    | { ok: false; status: number; error?: string }
+  > {
+    if (!this.seamless?.enabled) {
+      return { ok: false, status: 503, error: 'seamless_disabled' };
+    }
+    const res = await this.seamless.request<{
+      status?: string;
+      appId?: string;
+      accessToken?: string;
+      expiresAt?: string;
+      exchanged?: boolean;
+      error?: string;
+    }>('/api/device/exchange', {
+      method: 'POST',
+      bearer: accessToken,
+      body: { appId: this.seamless.appId },
+      timeoutMs: 6_000,
+    });
+    const returnedAppId = String(res.data?.appId || '').trim().toLowerCase();
+    if (!res.ok || !res.data?.accessToken || returnedAppId !== this.seamless.appId) {
+      return { ok: false, status: res.status || 502, error: res.data?.error || 'device_exchange_failed' };
+    }
+    return {
+      ok: true,
+      accessToken: res.data.accessToken,
+      appId: returnedAppId,
+      expiresAt: res.data.expiresAt,
+      exchanged: res.data.exchanged !== false,
+    };
+  }
 
   async bind(userId: string, centralUserId: string, authVersion: number): Promise<void> {
     await this.prisma.$transaction(async (tx) => {
@@ -99,6 +142,7 @@ export class UniHubSessionService {
     accessTier: string;
     accessToken: string;
     expiresAtMs: number;
+    appId?: string;
     sharedDeviceGrant?: boolean;
   }): Promise<{ sid: string; expiresAt: number }> {
     if (!this.seamless?.enabled || !this.redis) throw new UnauthorizedException();
@@ -111,8 +155,12 @@ export class UniHubSessionService {
     );
     const ttlSeconds = Math.max(60, Math.floor((boundedExpiresAtMs - now) / 1000));
     const sid = 'seamless.' + randomUUID();
+    const normalizedAppId = input.appId
+      ? input.appId.trim().toLowerCase()
+      : (input.sharedDeviceGrant ? undefined : this.seamless.appId);
     const record: SeamlessSessionRecord = {
       ...input,
+      ...(normalizedAppId ? { appId: normalizedAppId } : {}),
       expiresAtMs: now + ttlSeconds * 1000,
       lastVerifiedAtMs: now,
     };
@@ -121,14 +169,120 @@ export class UniHubSessionService {
     return { sid, expiresAt: Math.floor(record.expiresAtMs / 1000) };
   }
 
-  async readSeamlessSession(sid: string, userId: string): Promise<SeamlessSessionRecord | null> {
+  private async readRawSeamlessSession(
+    sid: string,
+    userId: string,
+  ): Promise<{ raw: string; record: SeamlessSessionRecord } | null> {
     if (!sid.startsWith('seamless.') || !this.seamless?.enabled || !this.redis) return null;
     const raw = await this.redis.getStrict(this.seamlessSessionKey(sid));
     const record = this.seamless.unsealJson<SeamlessSessionRecord>(raw);
     if (!record || record.localUserId !== userId || record.expiresAtMs <= Date.now() || !record.accessToken) {
       return null;
     }
-    return record;
+    return { raw: raw!, record };
+  }
+
+  async readSeamlessSession(sid: string, userId: string): Promise<SeamlessSessionRecord | null> {
+    const loaded = await this.readRawSeamlessSession(sid, userId);
+    if (!loaded || !this.seamless) return null;
+    const { raw, record } = loaded;
+    const normalizedAppId = record.appId?.trim().toLowerCase();
+    const needsAppExchange =
+      (normalizedAppId !== undefined && normalizedAppId !== this.seamless.appId)
+      || (record.sharedDeviceGrant === true && normalizedAppId !== this.seamless.appId);
+    if (!needsAppExchange) {
+      return record;
+    }
+    return this.healSeamlessSessionAppScope(sid, raw, record);
+  }
+
+  private async healSeamlessSessionAppScope(
+    sid: string,
+    initialRaw: string,
+    record: SeamlessSessionRecord,
+  ): Promise<SeamlessSessionRecord | null> {
+    const existing = this.healingInFlight.get(sid);
+    if (existing) return existing;
+
+    const task = (async (): Promise<SeamlessSessionRecord | null> => {
+      if (!this.seamless?.enabled || !this.redis) return null;
+      const sessionKey = this.seamlessSessionKey(sid);
+      let exchangedResult: Awaited<ReturnType<UniHubSessionService['exchangeBearerForThisApp']>>;
+      try {
+        exchangedResult = await this.exchangeBearerForThisApp(record.accessToken);
+      } catch {
+        // Never leak an unexchanged foreign-app bearer into AgentWiki billing/quota/managed-key callers.
+        return null;
+      }
+      if (!exchangedResult.ok) {
+        if (exchangedResult.status === 401) {
+          await this.revoke(sid, record.localUserId);
+        }
+        return null;
+      }
+
+      const now = Date.now();
+      const parsedExpiry = exchangedResult.expiresAt ? Date.parse(exchangedResult.expiresAt) : NaN;
+      const boundedExpiresAtMs = Math.min(
+        Number.isFinite(parsedExpiry) && parsedExpiry > now ? parsedExpiry : record.expiresAtMs,
+        now + SEAMLESS_MAX_TTL_SECONDS * 1000,
+      );
+      const healed: SeamlessSessionRecord = {
+        ...record,
+        accessToken: exchangedResult.accessToken,
+        appId: this.seamless.appId,
+        sharedDeviceGrant: exchangedResult.exchanged ? false : Boolean(record.sharedDeviceGrant),
+        expiresAtMs: boundedExpiresAtMs,
+        lastVerifiedAtMs: now,
+      };
+      const ttlSeconds = Math.max(60, Math.floor((healed.expiresAtMs - now) / 1000));
+      let saved = await this.redis.setIfValueMatches(
+        sessionKey,
+        initialRaw,
+        this.seamless.sealJson(healed),
+        ttlSeconds,
+      );
+      if (!saved) {
+        const latest = await this.readRawSeamlessSession(sid, record.localUserId);
+        if (!latest) {
+          if (exchangedResult.exchanged) {
+            await this.seamless.request('/api/device/logout', {
+              method: 'POST',
+              bearer: exchangedResult.accessToken,
+              timeoutMs: 4_000,
+            }).catch(() => undefined);
+          }
+          return null;
+        }
+        saved = await this.redis.setIfValueMatches(
+          sessionKey,
+          latest.raw,
+          this.seamless.sealJson(healed),
+          ttlSeconds,
+        );
+        if (!saved) {
+          const reloaded = await this.readRawSeamlessSession(sid, record.localUserId);
+          return reloaded?.record.appId?.trim().toLowerCase() === this.seamless.appId ? reloaded.record : null;
+        }
+      }
+      await this.redis.setIfValueMatches(this.seamlessActiveKey(record.localUserId), sid, sid, ttlSeconds).catch(() => undefined);
+
+      for (const hook of this.onSessionHealedHooks) {
+        try {
+          hook(record.localUserId);
+        } catch {
+          // Non-blocking cache invalidation hook.
+        }
+      }
+      return healed;
+    })();
+
+    this.healingInFlight.set(sid, task);
+    try {
+      return await task;
+    } finally {
+      this.healingInFlight.delete(sid);
+    }
   }
 
   async readActiveSeamlessSessionForUser(userId: string): Promise<{ sid: string; session: SeamlessSessionRecord } | null> {
@@ -142,7 +296,8 @@ export class UniHubSessionService {
 
   async revoke(sid: string, userId: string): Promise<void> {
     if (sid.startsWith('seamless.')) {
-      const record = await this.readSeamlessSession(sid, userId).catch(() => null);
+      const loaded = await this.readRawSeamlessSession(sid, userId).catch(() => null);
+      const record = loaded?.record ?? null;
       await this.redis?.deleteStrict(this.seamlessSessionKey(sid)).catch(() => undefined);
       await this.redis?.deleteIfValueMatches(this.seamlessActiveKey(userId), sid).catch(() => undefined);
       if (record?.accessToken && !record.sharedDeviceGrant && this.seamless) {
