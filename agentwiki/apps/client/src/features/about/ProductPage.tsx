@@ -918,6 +918,9 @@ export const ProductPage: React.FC = () => {
             <Link to="/guide/docs/security" className="hover:text-[#174cd6]">
               {zh ? '安全模型' : 'Security Model'}
             </Link>
+            <Link to="/brand" className="hover:text-[#174cd6]">
+              {zh ? '品牌与标志' : 'Brand & Mark'}
+            </Link>
           </div>
         </div>
       </footer>
