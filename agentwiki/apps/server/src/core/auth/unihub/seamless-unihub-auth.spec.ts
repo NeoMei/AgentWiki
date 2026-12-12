@@ -595,7 +595,7 @@ describe('SeamlessUniHubAuthService', () => {
         identifier: 'newref@example.com',
         referralCode: 'INVALID99',
       }),
-    ).rejects.toThrow('分销码无效或已停用');
+    ).rejects.toThrow('邀请码无效或已停用');
 
     await service.sendVerificationCode({
       intent: 'login',
