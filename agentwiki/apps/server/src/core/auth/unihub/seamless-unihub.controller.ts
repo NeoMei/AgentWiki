@@ -29,6 +29,11 @@ class SeamlessSendCodeDto {
   @MinLength(1)
   @MaxLength(254)
   identifier!: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  referralCode?: string;
 }
 
 class SeamlessResendCodeDto {
@@ -58,6 +63,11 @@ class SeamlessVerifyCodeDto {
   @IsString()
   @MaxLength(80)
   name?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(32)
+  referralCode?: string;
 }
 
 class SeamlessMfaDto {

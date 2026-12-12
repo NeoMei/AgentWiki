@@ -14,6 +14,24 @@ interface AccountOption {
   kind: 'personal' | 'enterprise';
 }
 
+const REFERRAL_STORAGE_KEY = 'agentwiki.unihub.referral_code';
+
+function readInitialReferralCode(): string {
+  if (typeof window === 'undefined') return '';
+  try {
+    const fromUrl = new URLSearchParams(window.location.search).get('ref')?.trim();
+    if (fromUrl && /^[A-Za-z0-9]{6,16}$/.test(fromUrl)) {
+      const upper = fromUrl.toUpperCase();
+      sessionStorage.setItem(REFERRAL_STORAGE_KEY, upper);
+      return upper;
+    }
+    const stored = sessionStorage.getItem(REFERRAL_STORAGE_KEY)?.trim();
+    return stored && /^[A-Za-z0-9]{6,16}$/.test(stored) ? stored.toUpperCase() : '';
+  } catch {
+    return '';
+  }
+}
+
 export const SeamlessUniHubAuthPanel: React.FC<{
   initialMode?: 'login' | 'register';
   initialEmail?: string;
@@ -28,6 +46,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
   const [forgotType, setForgotType] = useState<RegisterType>('phone');
 
   const [name, setName] = useState('');
+  const [referralCode, setReferralCode] = useState(() => readInitialReferralCode());
   const [identifier, setIdentifier] = useState(initialEmail);
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -95,6 +114,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
 
   const handleStepOutcome = (data: any) => {
     if (data?.status === 'issued' && data.access_token && data.user) {
+      try { sessionStorage.removeItem(REFERRAL_STORAGE_KEY); } catch { /* ignore */ }
       onAuthenticated(data.access_token, data.user);
       return;
     }
@@ -177,6 +197,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
           intent,
           identifierType: currentIdentifierType,
           identifier: trimmed,
+          ...(intent === 'register' && referralCode.trim() ? { referralCode: referralCode.trim().toUpperCase() } : {}),
         });
         setVerificationId(res.data.verificationId);
         setRequirePassword(Boolean(res.data.requirePassword || mode === 'register' || mode === 'forgot'));
@@ -242,6 +263,7 @@ export const SeamlessUniHubAuthPanel: React.FC<{
         ...(codeVerified ? {} : { code: code.trim() }),
         ...(needsPwd ? { password } : {}),
         ...(mode === 'register' && name.trim() ? { name: name.trim() } : {}),
+        ...(mode === 'register' && referralCode.trim() ? { referralCode: referralCode.trim().toUpperCase() } : {}),
       });
       handleStepOutcome(res.data);
     } catch (err: any) {
@@ -712,6 +734,22 @@ export const SeamlessUniHubAuthPanel: React.FC<{
               {zh ? '忘记密码？' : 'Forgot password?'}
             </button>
           </div>
+        ) : null}
+
+        {mode === 'register' ? (
+          <input
+            type="text"
+            maxLength={16}
+            autoCapitalize="characters"
+            autoComplete="off"
+            spellCheck={false}
+            aria-label={zh ? '分销码（选填）' : 'Referral code (optional)'}
+            placeholder={zh ? '分销码 / 邀请码（选填，仅首次注册可绑定）' : 'Referral code (optional, new accounts only)'}
+            value={referralCode}
+            onChange={(e) => { setReferralCode(e.target.value); setError(''); }}
+            disabled={submitting}
+            className="w-full rounded-[10px] border border-[#dbe3ed] bg-white px-3.5 py-2.5 text-sm text-[#182635] placeholder-[#8796a8] transition focus:border-[#1b56e8] focus:outline-none focus:ring-2 focus:ring-[#1b56e8]/15"
+          />
         ) : null}
 
         <button
