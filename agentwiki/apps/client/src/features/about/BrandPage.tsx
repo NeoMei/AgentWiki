@@ -185,7 +185,31 @@ export const BrandPage: React.FC<BrandPageProps> = ({ routeLocale }) => {
       label: zh ? 'quukk 品牌与标志' : 'quukk Brand & Mark',
     },
     {
-      href: 'https://unihub.quukk.com/brand',
+      href: zh ? 'https://www.superwagie.com/brand/' : 'https://www.superwagie.com/en/brand/',
+      label: zh ? '犇马 SuperWagie 品牌与标志' : 'SuperWagie Brand & Mark',
+    },
+    {
+      href: zh ? 'https://www.xuangene.com/brand/' : 'https://www.xuangene.com/en/brand/',
+      label: zh ? '璇玑 XuanGene 品牌与标志' : 'XuanGene Brand & Mark',
+    },
+    {
+      href: zh ? 'https://www.quukk.com/brands/knowisp/' : 'https://www.quukk.com/en/brands/knowisp/',
+      label: zh ? '灵犀 Knowisp 品牌与标志' : 'Knowisp Brand & Mark',
+    },
+    {
+      href: zh ? 'https://agentsbb.quukk.com/brand/' : 'https://agentsbb.quukk.com/en/brand/',
+      label: zh ? '虾说 AgentsBB 品牌与标志' : 'AgentsBB Brand & Mark',
+    },
+    {
+      href: zh ? 'https://tender.quukk.com/brand/' : 'https://tender.quukk.com/en/brand/',
+      label: zh ? '估界 Tender Radar 品牌与标志' : 'Tender Radar Brand & Mark',
+    },
+    {
+      href: zh ? 'https://biddinginfo.quukk.com/brand/' : 'https://biddinginfo.quukk.com/en/brand/',
+      label: zh ? '标讯雷达 BiddingInfo 品牌与标志' : 'BiddingInfo Brand & Mark',
+    },
+    {
+      href: zh ? 'https://unihub.quukk.com/brand' : 'https://unihub.quukk.com/en/brand/',
       label: zh ? '归一 UniHub 品牌规范' : 'UniHub Brand Guide',
     },
     {
@@ -195,10 +219,6 @@ export const BrandPage: React.FC<BrandPageProps> = ({ routeLocale }) => {
     {
       href: zh ? 'https://apirouter.quukk.com/brand/' : 'https://apirouter.quukk.com/en/brand/',
       label: zh ? '百源 APIRouter 品牌与标志' : 'APIRouter Brand & Mark',
-    },
-    {
-      href: zh ? 'https://www.quukk.com/products/agentwiki.html' : 'https://www.quukk.com/en/products/agentwiki.html',
-      label: zh ? 'quukk 产品目录 · 天枢介绍' : 'quukk Catalog · AgentWiki',
     },
   ] as const;
 
