@@ -498,10 +498,28 @@ describe('SeamlessUniHubAuthService', () => {
     expect(await sessions.readActiveSeamlessSessionForUser('u_race')).toBeNull();
   });
 
-  it('mints a single-use device handoff code and does not revoke the shared upstream device grant on logout', async () => {
+  it('exchanges host device bearer into an AgentWiki-scoped token during handoff and isolates logout from the host device token', async () => {
     const { client, sessions, jwt, service } = createInMemoryHarness();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
     const requestSpy = jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, options?: any) => {
-      if (endpoint === '/api/device/session' && options?.bearer === 'shared-superwagie-device-token') {
+      if (
+        endpoint === '/api/device/exchange'
+        && options?.bearer === 'shared-superwagie-device-token'
+        && options?.body?.appId === client.appId
+      ) {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            status: 'issued',
+            appId: client.appId,
+            accessToken: 'agentwiki-scoped-device-token',
+            expiresAt,
+            exchanged: true,
+          },
+        };
+      }
+      if (endpoint === '/api/device/session' && options?.bearer === 'agentwiki-scoped-device-token') {
         return {
           ok: true,
           status: 200,
@@ -509,14 +527,14 @@ describe('SeamlessUniHubAuthService', () => {
             user: { id: 'central_sw_1', name: 'SuperWagie User', email: 'sw@example.com', phone: '+8613800138000' },
             accountId: 'acc_sw_1',
             accessTier: 'paid',
-            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            expiresAt,
           },
         };
       }
       if (endpoint === '/api/device/logout') {
         return { ok: true, status: 204, data: null };
       }
-      throw new Error('Unexpected endpoint: ' + endpoint);
+      throw new Error('Unexpected endpoint: ' + endpoint + ' bearer=' + options?.bearer);
     });
 
     const started = await service.startDeviceHandoff({ accessToken: 'shared-superwagie-device-token' });
@@ -531,11 +549,67 @@ describe('SeamlessUniHubAuthService', () => {
     // Second exchange of the same single-use code must fail
     await expect(service.exchangeDeviceHandoff({ handoffCode: started.handoffCode })).rejects.toThrow();
 
-    // Revoking the AgentWiki seamless session must NOT call /api/device/logout on the shared SuperWagie device token
     const decoded = jwt.decode(exchanged.access_token) as { sub: string; unihubSid: string };
+    const stored = await sessions.readSeamlessSession(decoded.unihubSid, decoded.sub);
+    expect(stored?.accessToken).toBe('agentwiki-scoped-device-token');
+    expect(stored?.appId).toBe(client.appId);
+    expect(stored?.sharedDeviceGrant).toBeFalsy();
+
+    // Revoking the AgentWiki seamless session revokes ONLY the AgentWiki-scoped token, NEVER the host's SuperWagie token
+    await sessions.revoke(decoded.unihubSid, decoded.sub);
+    expect(requestSpy).toHaveBeenCalledWith(
+      '/api/device/logout',
+      expect.objectContaining({ bearer: 'agentwiki-scoped-device-token' }),
+    );
+    expect(requestSpy).not.toHaveBeenCalledWith(
+      '/api/device/logout',
+      expect.objectContaining({ bearer: 'shared-superwagie-device-token' }),
+    );
+    expect(await sessions.readSeamlessSession(decoded.unihubSid, decoded.sub)).toBeNull();
+  });
+
+  it('preserves sharedDeviceGrant logout protection when the handed-off token is already AgentWiki-scoped (exchanged=false)', async () => {
+    const { client, sessions, jwt, service } = createInMemoryHarness();
+    const expiresAt = new Date(Date.now() + 3600_000).toISOString();
+    const requestSpy = jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, options?: any) => {
+      if (endpoint === '/api/device/exchange' && options?.bearer === 'already-agentwiki-token') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            status: 'issued',
+            appId: client.appId,
+            accessToken: 'already-agentwiki-token',
+            expiresAt,
+            exchanged: false,
+          },
+        };
+      }
+      if (endpoint === '/api/device/session' && options?.bearer === 'already-agentwiki-token') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            user: { id: 'central_aw_1', name: 'AW User', email: 'aw@example.com', phone: '' },
+            accountId: 'acc_aw_1',
+            accessTier: 'paid',
+            expiresAt,
+          },
+        };
+      }
+      if (endpoint === '/api/device/logout') {
+        return { ok: true, status: 204, data: null };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    const started = await service.startDeviceHandoff({ accessToken: 'already-agentwiki-token' });
+    if (started.status !== 'ready') throw new Error('expected ready handoff');
+    const exchanged = await service.exchangeDeviceHandoff({ handoffCode: started.handoffCode });
+    const decoded = jwt.decode(exchanged.access_token) as { sub: string; unihubSid: string };
+
     await sessions.revoke(decoded.unihubSid, decoded.sub);
     expect(requestSpy).not.toHaveBeenCalledWith('/api/device/logout', expect.anything());
-    expect(await sessions.readSeamlessSession(decoded.unihubSid, decoded.sub)).toBeNull();
   });
 
   it('forwards optional referralCode during register verification flow and translates invalid_referral_code', async () => {

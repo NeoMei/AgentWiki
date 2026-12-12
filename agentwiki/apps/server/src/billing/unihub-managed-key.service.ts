@@ -13,6 +13,7 @@ export interface StoredManagedKeyRecord {
   keyId: string;
   keyPrefix: string;
   accountId: string | null;
+  appId?: string;
   localUserId: string;
   centralUserId: string;
   plaintextKey: string;
@@ -157,6 +158,7 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
       if (
         existing?.plaintextKey
         && existing.plaintextKey.startsWith('uh_live_')
+        && (!existing.appId || existing.appId.trim().toLowerCase() === this.client.appId)
         && (!options.strictAccount || !resolvedAccountId || !existing.accountId || existing.accountId === resolvedAccountId)
       ) {
         return existing.plaintextKey;
@@ -174,7 +176,7 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
     const task = (async () => {
       const res = await this.client.request<{
         plaintextKey?: string;
-        key?: { id?: string; keyPrefix?: string; accountId?: string };
+        key?: { id?: string; keyPrefix?: string; accountId?: string; appId?: string };
         error?: string;
       }>('/api/device/keys', {
         method: 'POST',
@@ -212,10 +214,21 @@ export class UniHubManagedKeyService implements UniHubAssistProviderResolver {
       }
 
       const plaintextKey = res.data.plaintextKey;
+      const keyAppId = typeof res.data.key?.appId === 'string' && res.data.key.appId.trim()
+        ? res.data.key.appId.trim().toLowerCase()
+        : this.client.appId;
+      if (keyAppId !== this.client.appId) {
+        throw new UniHubBillingException(
+          '统一模型密钥所属应用不匹配，请刷新会话后重试',
+          409,
+          'UNIHUB_AUTH_REQUIRED',
+        );
+      }
       const record: StoredManagedKeyRecord = {
         keyId: res.data.key?.id || '',
         keyPrefix: res.data.key?.keyPrefix || plaintextKey.slice(0, 16),
         accountId: res.data.key?.accountId || activeSession.accountId,
+        appId: keyAppId,
         localUserId,
         centralUserId: activeSession.centralUserId,
         plaintextKey,

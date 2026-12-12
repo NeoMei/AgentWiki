@@ -383,4 +383,106 @@ describe('UniHubManagedKeyService & UniHubBillingService & OpencodeModelRouter i
       }),
     );
   });
+
+  it('self-heals pre-existing foreign-app handoff sessions (SuperWagie -> AgentWiki), purges polluted caches, and restores Plus tier & credits', async () => {
+    const { client, sessions, managedKeys, billing } = createBillingHarness();
+    billing.onModuleInit();
+
+    const SUPERWAGIE_APP_ID = '909e1319-20f9-492c-a659-5d3d24bdcf9a';
+    // Simulate a pre-fix session in Redis holding SuperWagie's bearer (sharedDeviceGrant: true, no appId)
+    const { sid } = await sessions.openSeamlessSession({
+      localUserId: 'cmsivxymn000012to4eeu7rhd',
+      centralUserId: 'central_mei',
+      accountId: 'acc_mei',
+      accessTier: 'paid',
+      accessToken: 'superwagie-max-device-bearer',
+      expiresAtMs: Date.now() + 3600_000,
+      sharedDeviceGrant: true,
+    });
+
+    let exchangeCalls = 0;
+    jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, options?: any) => {
+      if (endpoint === '/api/device/exchange') {
+        exchangeCalls += 1;
+        expect(options?.bearer).toBe('superwagie-max-device-bearer');
+        expect(options?.body).toEqual({ appId: APP_ID });
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            status: 'issued',
+            appId: APP_ID,
+            accessToken: 'agentwiki-plus-device-bearer',
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+            exchanged: true,
+          },
+        };
+      }
+      if (endpoint === '/api/device/store') {
+        if (options?.bearer === 'superwagie-max-device-bearer') {
+          return {
+            ok: true,
+            status: 200,
+            data: {
+              appId: SUPERWAGIE_APP_ID,
+              currency: 'CNY',
+              credits: { availableUnits: '8250190000', heldUnits: '0' },
+              memberships: [{ id: 'sub_sw', tierId: 'max_monthly', name: 'Max 月付', current: true }],
+            },
+          };
+        }
+        expect(options?.bearer).toBe('agentwiki-plus-device-bearer');
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            appId: APP_ID,
+            account: { id: 'acc_mei', name: '个人账户', kind: 'personal' },
+            currency: 'CNY',
+            credits: { availableUnits: '1500000000', heldUnits: '0' },
+            wallet: { availableMinor: 0 },
+            memberships: [
+              {
+                id: 'sub_aw_plus',
+                tierId: 'plus_monthly',
+                name: '天枢 Plus 月卡',
+                tierRank: 10,
+                current: true,
+                periodEnd: '2027-01-11T00:00:00.000Z',
+                entitlementKeys: ['tier=plus', 'quota:max_spaces=8', 'quota:max_total_pages=4000'],
+              },
+            ],
+            catalog: { versionId: 'ver_aw', cards: [] },
+          },
+        };
+      }
+      if (endpoint === '/api/device/keys') {
+        expect(options?.bearer).toBe('agentwiki-plus-device-bearer');
+        return {
+          ok: true,
+          status: 201,
+          data: {
+            plaintextKey: 'uh_live_agentwiki_scoped_key',
+            key: { id: 'k_aw', keyPrefix: 'uh_live_agentwik', accountId: 'acc_mei', appId: APP_ID },
+          },
+        };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    const summary = await billing.getStoreSummary('cmsivxymn000012to4eeu7rhd', sid);
+    expect(exchangeCalls).toBe(1);
+    expect(summary.authRequired).toBe(false);
+    expect(summary.availableCredits).toBe(1500);
+    expect(summary.activeSubscriptions).toHaveLength(1);
+    expect(summary.activeSubscriptions[0].name).toBe('天枢 Plus 月卡');
+
+    // Subsequent reads use the healed AgentWiki session without re-exchanging
+    const summary2 = await billing.getStoreSummary('cmsivxymn000012to4eeu7rhd', sid);
+    expect(exchangeCalls).toBe(1);
+    expect(summary2.availableCredits).toBe(1500);
+
+    const key = await managedKeys.ensureManagedApiKeyForUser('cmsivxymn000012to4eeu7rhd', { unihubSid: sid });
+    expect(key).toBe('uh_live_agentwiki_scoped_key');
+  });
 });

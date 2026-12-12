@@ -420,7 +420,7 @@ export class UniHubQuotaService {
         return this.primeFromActiveSubscriptions(userId, [], { persist: false });
       }
 
-      const res = await this.client.request<{ memberships?: ActiveSubscriptionEntitlementSource[] }>(
+      const res = await this.client.request<{ appId?: string; memberships?: ActiveSubscriptionEntitlementSource[] }>(
         '/api/device/store',
         { method: 'GET', bearer: session.accessToken, timeoutMs: 5_000 },
       );
@@ -430,7 +430,8 @@ export class UniHubQuotaService {
         if (persisted) return persisted;
         return this.primeFromActiveSubscriptions(userId, [], { persist: false });
       }
-      if (!res.ok || !res.data) {
+      const storeAppId = typeof res.data?.appId === 'string' ? res.data.appId.trim().toLowerCase() : '';
+      if (!res.ok || !res.data || (storeAppId && storeAppId !== this.client.appId)) {
         if (cached) return cached;
         const persisted = await this.readPersistedQuota(userId);
         if (persisted) return persisted;

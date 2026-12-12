@@ -1,4 +1,4 @@
 # AgentWiki release candidate lock. Update this file in the same commit as a release.
-APP_VERSION=0.12.96
+APP_VERSION=0.12.98
 CANDIDATE_BRANCH=codex/agent-autochat-external-opencode
-CANDIDATE_COMMIT=fde9c0b49f17836fdf33f6b3c7a37ab57050013d
+CANDIDATE_COMMIT=6a6b1e3088b504af40e5159d6b60c7acf00811f2
