@@ -537,4 +537,89 @@ describe('SeamlessUniHubAuthService', () => {
     expect(requestSpy).not.toHaveBeenCalledWith('/api/device/logout', expect.anything());
     expect(await sessions.readSeamlessSession(decoded.unihubSid, decoded.sub)).toBeNull();
   });
+
+  it('forwards optional referralCode during register verification flow and translates invalid_referral_code', async () => {
+    const { client, service } = createInMemoryHarness();
+    const sentBodies: any[] = [];
+    const verifyBodies: any[] = [];
+
+    jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, init?: any) => {
+      if (endpoint === '/api/device/native/code/send') {
+        sentBodies.push(init?.body);
+        if (init?.body?.referralCode === 'INVALID99') {
+          return { ok: false, status: 422, data: { error: 'invalid_referral_code' } };
+        }
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            status: 'verification_required',
+            verificationId: 'vid-ref-01',
+            intent: init?.body?.intent,
+            identifierType: init?.body?.identifierType,
+            requirePassword: true,
+            resendAfter: 60,
+          },
+        };
+      }
+      if (endpoint === '/api/device/native/code/verify') {
+        verifyBodies.push(init?.body);
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            status: 'issued',
+            accessToken: 'bearer-ref-01',
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        };
+      }
+      if (endpoint === '/api/device/session') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            user: { id: 'central_ref_1', name: '新用户', email: 'newref@example.com', phone: '' },
+            accountId: 'acc_ref_1',
+            accessTier: 'paid',
+          },
+        };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    await expect(
+      service.sendVerificationCode({
+        intent: 'register',
+        identifierType: 'email',
+        identifier: 'newref@example.com',
+        referralCode: 'INVALID99',
+      }),
+    ).rejects.toThrow('分销码无效或已停用');
+
+    await service.sendVerificationCode({
+      intent: 'login',
+      identifierType: 'email',
+      identifier: 'newref@example.com',
+      referralCode: 'UH7K9M2P',
+    });
+    expect(sentBodies[1].referralCode).toBeUndefined();
+
+    await service.sendVerificationCode({
+      intent: 'register',
+      identifierType: 'email',
+      identifier: 'newref@example.com',
+      referralCode: 'UH7K9M2P',
+    });
+    expect(sentBodies[2].referralCode).toBe('UH7K9M2P');
+
+    const verified = await service.verifyVerificationCode({
+      verificationId: 'vid-ref-01',
+      code: '123456',
+      password: 'Password123!',
+      referralCode: 'UH7K9M2P',
+    });
+    expect((verified as any).status).toBe('issued');
+    expect(verifyBodies[0].referralCode).toBe('UH7K9M2P');
+  });
 });

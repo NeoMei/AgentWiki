@@ -199,8 +199,12 @@ export class SeamlessUniHubAuthService {
     intent: 'login' | 'register' | 'forgot_password';
     identifierType: 'email' | 'phone';
     identifier: string;
+    referralCode?: string;
   }) {
     this.requireEnabled();
+    const referralCode = input.intent === 'register' && typeof input.referralCode === 'string'
+      ? input.referralCode.trim()
+      : '';
     let res;
     try {
       res = await this.client.request<any>('/api/device/native/code/send', {
@@ -210,6 +214,7 @@ export class SeamlessUniHubAuthService {
           intent: input.intent,
           identifierType: input.identifierType,
           identifier: String(input.identifier || '').trim(),
+          ...(referralCode ? { referralCode } : {}),
         },
       });
     } catch {
@@ -253,7 +258,7 @@ export class SeamlessUniHubAuthService {
   }
 
   async verifyVerificationCode(
-    input: { verificationId: string; code?: string; password?: string; name?: string },
+    input: { verificationId: string; code?: string; password?: string; name?: string; referralCode?: string },
     meta?: { ip?: string; userAgent?: string },
   ) {
     this.requireEnabled();
@@ -264,6 +269,9 @@ export class SeamlessUniHubAuthService {
     };
     if (input.code && input.code.trim()) payload.code = input.code.trim();
     if (input.password) payload.password = input.password;
+    if (typeof input.referralCode === 'string' && input.referralCode.trim()) {
+      payload.referralCode = input.referralCode.trim();
+    }
 
     let res;
     try {
@@ -917,6 +925,7 @@ export class SeamlessUniHubAuthService {
       user_already_exists: { status: 409, message: '该账号已存在，请直接登录' },
       user_not_found: { status: 404, message: '未找到该手机号或邮箱对应的账号，请先注册' },
       invalid_identifier: { status: 400, message: '手机号或邮箱格式不正确' },
+      invalid_referral_code: { status: 422, message: '分销码无效或已停用，请核对后重试（若无分销码请留空）' },
       invalid_request: { status: 400, message: '请求参数格式有误，请检查输入后重试' },
       rate_limited: { status: 429, message: `操作过于频繁，请 ${Number(body?.retry_after || 60)} 秒后再试` },
     };
