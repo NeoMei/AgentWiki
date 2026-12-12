@@ -896,31 +896,63 @@ export const ProductPage: React.FC = () => {
 
       {/* Editorial Footer */}
       <footer className="bg-[#f7f9fc]">
-        <div className="mx-auto flex max-w-7xl flex-col gap-4 px-4 py-8 text-sm text-[#5a6978] sm:flex-row sm:items-center sm:justify-between sm:px-6">
-          <div className="flex items-center gap-2.5">
-            <BrandMark size={22} />
-            <span className="font-semibold text-[#182635]">{t('brand.fullName')}</span>
-            <span className="text-[#c6d2e1]">·</span>
-            <span className="text-xs text-[#5a6978]">
-              {zh ? '人与智能体共用的结构化知识空间' : 'Shared structured knowledge workspace for people and Agents'}
-            </span>
+        <div className="mx-auto max-w-7xl space-y-4 px-4 py-8 text-sm text-[#5a6978] sm:px-6">
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2.5">
+              <BrandMark size={22} />
+              <span className="font-semibold text-[#182635]">{t('brand.fullName')}</span>
+              <span className="text-[#c6d2e1]">·</span>
+              <span className="text-xs text-[#5a6978]">
+                {zh ? '人与智能体共用的结构化知识空间' : 'Shared structured knowledge workspace for people and Agents'}
+              </span>
+            </div>
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#5a6978]">
+              <Link to="/guide" className="hover:text-[#174cd6]">
+                {zh ? '快速开始' : 'Quick Start'}
+              </Link>
+              <Link to="/guide/agent-onboard" className="hover:text-[#174cd6]">
+                {zh ? 'Agent 自助接入' : 'Agent Onboard'}
+              </Link>
+              <Link to="/guide/obsidian" className="hover:text-[#174cd6]">
+                {zh ? '连接 Obsidian' : 'Connect Obsidian'}
+              </Link>
+              <Link to="/guide/docs/security" className="hover:text-[#174cd6]">
+                {zh ? '安全模型' : 'Security Model'}
+              </Link>
+              <Link to="/brand" className="hover:text-[#174cd6]">
+                {zh ? '品牌与标志' : 'Brand & Mark'}
+              </Link>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-[#5a6978]">
-            <Link to="/guide" className="hover:text-[#174cd6]">
-              {zh ? '快速开始' : 'Quick Start'}
-            </Link>
-            <Link to="/guide/agent-onboard" className="hover:text-[#174cd6]">
-              {zh ? 'Agent 自助接入' : 'Agent Onboard'}
-            </Link>
-            <Link to="/guide/obsidian" className="hover:text-[#174cd6]">
-              {zh ? '连接 Obsidian' : 'Connect Obsidian'}
-            </Link>
-            <Link to="/guide/docs/security" className="hover:text-[#174cd6]">
-              {zh ? '安全模型' : 'Security Model'}
-            </Link>
-            <Link to="/brand" className="hover:text-[#174cd6]">
-              {zh ? '品牌与标志' : 'Brand & Mark'}
-            </Link>
+          <div
+            data-quukk-family-homes="1"
+            className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-t border-[#dbe3ed]/80 pt-4 text-xs text-[#5a6978]"
+          >
+            <span className="font-medium text-[#182635]">
+              {zh ? 'quukk 旗下产品与平台：' : 'quukk Products & Platforms:'}
+            </span>
+            {[
+              { href: zh ? 'https://www.quukk.com/' : 'https://www.quukk.com/en/', label: zh ? 'quukk 官网' : 'quukk' },
+              { href: zh ? 'https://www.superwagie.com/' : 'https://www.superwagie.com/en/', label: zh ? '犇马 SuperWagie' : 'SuperWagie' },
+              { href: 'https://www.xuangene.com/', label: zh ? '璇玑 XuanGene' : 'XuanGene' },
+              { href: 'https://knowisp.quukk.com/', label: zh ? '灵犀 Knowisp' : 'Knowisp' },
+              { href: zh ? 'https://agentsbb.quukk.com/' : 'https://agentsbb.quukk.com/en/', label: zh ? '虾说 AgentsBB' : 'AgentsBB' },
+              { href: 'https://tender.quukk.com/', label: zh ? '估界 Tender Radar' : 'Tender Radar' },
+              { href: 'https://biddinginfo.quukk.com/', label: zh ? '标讯雷达 BiddingInfo' : 'BiddingInfo' },
+              { href: 'https://unihub.quukk.com/', label: zh ? '归一 UniHub' : 'UniHub' },
+              { href: 'https://llmrouter.quukk.com/', label: zh ? '万流 LLMRouter' : 'LLMRouter' },
+              { href: zh ? 'https://apirouter.quukk.com/' : 'https://apirouter.quukk.com/en/', label: zh ? '百源 APIRouter' : 'APIRouter' },
+            ].map((item) => (
+              <a
+                key={item.href}
+                href={item.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="hover:text-[#174cd6]"
+              >
+                {item.label}
+              </a>
+            ))}
           </div>
         </div>
       </footer>
