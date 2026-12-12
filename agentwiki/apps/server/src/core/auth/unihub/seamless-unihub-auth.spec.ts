@@ -497,4 +497,44 @@ describe('SeamlessUniHubAuthService', () => {
     expect(await sessions.readSeamlessSession(opened.sid, 'u_race')).toBeNull();
     expect(await sessions.readActiveSeamlessSessionForUser('u_race')).toBeNull();
   });
+
+  it('mints a single-use device handoff code and does not revoke the shared upstream device grant on logout', async () => {
+    const { client, sessions, jwt, service } = createInMemoryHarness();
+    const requestSpy = jest.spyOn(client, 'request').mockImplementation(async (endpoint: string, options?: any) => {
+      if (endpoint === '/api/device/session' && options?.bearer === 'shared-superwagie-device-token') {
+        return {
+          ok: true,
+          status: 200,
+          data: {
+            user: { id: 'central_sw_1', name: 'SuperWagie User', email: 'sw@example.com', phone: '+8613800138000' },
+            accountId: 'acc_sw_1',
+            accessTier: 'paid',
+            expiresAt: new Date(Date.now() + 3600_000).toISOString(),
+          },
+        };
+      }
+      if (endpoint === '/api/device/logout') {
+        return { ok: true, status: 204, data: null };
+      }
+      throw new Error('Unexpected endpoint: ' + endpoint);
+    });
+
+    const started = await service.startDeviceHandoff({ accessToken: 'shared-superwagie-device-token' });
+    expect(started.status).toBe('ready');
+    if (started.status !== 'ready') throw new Error('expected ready handoff');
+    expect(started.handoffCode).toMatch(/^[A-Za-z0-9_-]{32,128}$/);
+
+    const exchanged = await service.exchangeDeviceHandoff({ handoffCode: started.handoffCode });
+    expect(exchanged.status).toBe('issued');
+    expect(exchanged.user.email).toBe('sw@example.com');
+
+    // Second exchange of the same single-use code must fail
+    await expect(service.exchangeDeviceHandoff({ handoffCode: started.handoffCode })).rejects.toThrow();
+
+    // Revoking the AgentWiki seamless session must NOT call /api/device/logout on the shared SuperWagie device token
+    const decoded = jwt.decode(exchanged.access_token) as { sub: string; unihubSid: string };
+    await sessions.revoke(decoded.unihubSid, decoded.sub);
+    expect(requestSpy).not.toHaveBeenCalledWith('/api/device/logout', expect.anything());
+    expect(await sessions.readSeamlessSession(decoded.unihubSid, decoded.sub)).toBeNull();
+  });
 });

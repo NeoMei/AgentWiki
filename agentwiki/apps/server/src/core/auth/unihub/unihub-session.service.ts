@@ -18,6 +18,7 @@ export interface SeamlessSessionRecord {
   accessToken: string;
   expiresAtMs: number;
   lastVerifiedAtMs: number;
+  sharedDeviceGrant?: boolean;
 }
 
 @Injectable()
@@ -98,6 +99,7 @@ export class UniHubSessionService {
     accessTier: string;
     accessToken: string;
     expiresAtMs: number;
+    sharedDeviceGrant?: boolean;
   }): Promise<{ sid: string; expiresAt: number }> {
     if (!this.seamless?.enabled || !this.redis) throw new UnauthorizedException();
     const now = Date.now();
@@ -143,7 +145,7 @@ export class UniHubSessionService {
       const record = await this.readSeamlessSession(sid, userId).catch(() => null);
       await this.redis?.deleteStrict(this.seamlessSessionKey(sid)).catch(() => undefined);
       await this.redis?.deleteIfValueMatches(this.seamlessActiveKey(userId), sid).catch(() => undefined);
-      if (record?.accessToken && this.seamless) {
+      if (record?.accessToken && !record.sharedDeviceGrant && this.seamless) {
         await this.seamless.request('/api/device/logout', {
           method: 'POST',
           bearer: record.accessToken,

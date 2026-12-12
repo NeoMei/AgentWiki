@@ -582,4 +582,27 @@ describe('UniHub logout', () => {
     await act(async () => { rejectLogout(); });
     expect(localStorage.getItem('token')).toBeNull();
   });
+
+  it('exchanges seamless_handoff once under StrictMode and navigates to returnTo', async () => {
+    const code = 'h'.repeat(43);
+    const adapter = mockApi((request) => {
+      if (request.url === '/auth/unihub/seamless/device-handoff/exchange') {
+        return {
+          status: 'issued',
+          access_token: 'handoff-jwt-token',
+          user: { id: 'sw-user-1', name: 'SW User', email: 'sw@example.test', authSource: 'unihub' },
+        };
+      }
+      if (request.url === '/spaces') return [];
+      if (request.url === '/review/count') return { pending: 0 };
+      if (request.url === '/billing/store') return { enabled: false };
+      return {};
+    });
+
+    const router = openRoute(`/unihub?seamless_handoff=${code}&returnTo=${encodeURIComponent('/dashboard')}`);
+    await waitFor(() => expect(router.state.location.pathname).toBe('/dashboard'));
+    expect(localStorage.getItem('token')).toBe('handoff-jwt-token');
+    const exchangeCalls = adapter.mock.calls.filter(([req]) => req.url === '/auth/unihub/seamless/device-handoff/exchange');
+    expect(exchangeCalls).toHaveLength(1);
+  });
 });
