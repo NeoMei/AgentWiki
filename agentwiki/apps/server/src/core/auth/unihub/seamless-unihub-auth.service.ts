@@ -21,6 +21,7 @@ import { UniHubSessionService } from './unihub-session.service';
 const METHODS_CACHE_MS = 5 * 60 * 1000;
 const FLOW_PROOF_TTL_SECONDS = 10 * 60;
 const LINK_TOKEN_TTL_SECONDS = 5 * 60;
+const HANDOFF_CODE_TTL_SECONDS = 30;
 const MAX_LEGACY_LINK_ATTEMPTS = 5;
 
 interface LegacyProof {
@@ -509,6 +510,7 @@ export class SeamlessUniHubAuthService {
       preferredDisplayName?: string;
       auditAction: 'auth.login' | 'auth.register';
       meta?: { ip?: string; userAgent?: string };
+      sharedDeviceGrant?: boolean;
     },
   ) {
     const accessToken = issued.accessToken;
@@ -555,6 +557,7 @@ export class SeamlessUniHubAuthService {
         accessTier,
         auditAction: options.auditAction,
         meta: options.meta,
+        sharedDeviceGrant: options.sharedDeviceGrant,
       });
     }
 
@@ -576,6 +579,7 @@ export class SeamlessUniHubAuthService {
         accessTier,
         auditAction: options.auditAction,
         meta: options.meta,
+        sharedDeviceGrant: options.sharedDeviceGrant,
       });
     }
 
@@ -606,6 +610,7 @@ export class SeamlessUniHubAuthService {
             accessTier,
             auditAction: options.auditAction,
             meta: options.meta,
+            sharedDeviceGrant: options.sharedDeviceGrant,
           });
         }
         if (!existingEmailUser.password) {
@@ -689,7 +694,63 @@ export class SeamlessUniHubAuthService {
       accessTier,
       auditAction: options.auditAction,
       meta: options.meta,
+      sharedDeviceGrant: options.sharedDeviceGrant,
     });
+  }
+
+  async startDeviceHandoff(
+    input: { accessToken: string },
+    meta?: { ip?: string; userAgent?: string },
+  ): Promise<{ status: 'ready'; handoffCode: string; expiresIn: number } | { status: 'legacy_password_required' }> {
+    this.requireEnabled();
+    const accessToken = String(input.accessToken || '').trim();
+    if (!accessToken) {
+      throw new BadRequestException('缺少设备会话凭证');
+    }
+    const outcome = await this.finalizeIssuedSession(
+      { accessToken },
+      { auditAction: 'auth.login', meta, sharedDeviceGrant: true },
+    );
+    if (!('access_token' in outcome) || outcome.status !== 'issued') {
+      return { status: 'legacy_password_required' };
+    }
+    const handoffCode = randomBytes(32).toString('base64url');
+    await this.redis.setStrict(
+      this.handoffKey(handoffCode),
+      this.client.sealJson({ access_token: outcome.access_token, user: outcome.user }),
+      HANDOFF_CODE_TTL_SECONDS,
+    );
+    return {
+      status: 'ready' as const,
+      handoffCode,
+      expiresIn: HANDOFF_CODE_TTL_SECONDS,
+    };
+  }
+
+  async exchangeDeviceHandoff(input: { handoffCode: string }) {
+    this.requireEnabled();
+    const code = String(input.handoffCode || '').trim();
+    if (!/^[A-Za-z0-9_-]{32,128}$/.test(code)) {
+      throw new UnauthorizedException('登录交接凭证无效或已过期');
+    }
+    const key = this.handoffKey(code);
+    const raw = await this.redis.getStrict(key);
+    if (!raw) {
+      throw new UnauthorizedException('登录交接凭证无效或已过期');
+    }
+    const consumed = await this.redis.deleteIfValueMatches(key, raw);
+    if (!consumed) {
+      throw new UnauthorizedException('登录交接凭证已被使用或已过期');
+    }
+    const unsealed = this.client.unsealJson<{ access_token?: string; user?: any }>(raw);
+    if (!unsealed?.access_token || !unsealed?.user?.id) {
+      throw new UnauthorizedException('登录交接凭证无效');
+    }
+    return {
+      status: 'issued' as const,
+      access_token: unsealed.access_token,
+      user: unsealed.user,
+    };
   }
 
   private async bindUserAtomically(localId: string, centralId: string) {
@@ -736,8 +797,9 @@ export class SeamlessUniHubAuthService {
     accessTier: string;
     auditAction: 'auth.login' | 'auth.register';
     meta?: { ip?: string; userAgent?: string };
+    sharedDeviceGrant?: boolean;
   }) {
-    const { localUser, accessToken, expiresAtMs, centralUser, accountId, accessTier } = params;
+    const { localUser, accessToken, expiresAtMs, centralUser, accountId, accessTier, sharedDeviceGrant } = params;
     const session = await this.sessions.openSeamlessSession({
       localUserId: localUser.id,
       centralUserId: centralUser.id,
@@ -745,6 +807,7 @@ export class SeamlessUniHubAuthService {
       accessTier,
       accessToken,
       expiresAtMs,
+      ...(sharedDeviceGrant ? { sharedDeviceGrant: true } : {}),
     });
     const jwtToken = this.auth.signToken(
       {
@@ -886,6 +949,10 @@ export class SeamlessUniHubAuthService {
 
   private linkKey(token: string) {
     return `auth:unihub:seamless:link:${this.client.namespace}:${token}`;
+  }
+
+  private handoffKey(code: string) {
+    return `auth:unihub:seamless:handoff:${this.client.namespace}:${code}`;
   }
 
   private async saveFlowProof(kind: 'legacy-reg' | 'preverified', id: string, proof: LegacyProof) {

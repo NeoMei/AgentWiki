@@ -1,5 +1,5 @@
 import { Body, Controller, Get, Header, HttpCode, Post, Req } from '@nestjs/common';
-import { IsIn, IsOptional, IsString, MaxLength, MinLength } from 'class-validator';
+import { IsIn, IsOptional, IsString, Matches, MaxLength, MinLength } from 'class-validator';
 import type { Request } from 'express';
 import { SeamlessUniHubAuthService } from './seamless-unihub-auth.service';
 
@@ -99,6 +99,19 @@ class SeamlessBindLegacyDto {
   password!: string;
 }
 
+class SeamlessDeviceHandoffStartDto {
+  @IsString()
+  @MinLength(16)
+  @MaxLength(2048)
+  accessToken!: string;
+}
+
+class SeamlessDeviceHandoffExchangeDto {
+  @IsString()
+  @Matches(/^[A-Za-z0-9_-]{32,128}$/)
+  handoffCode!: string;
+}
+
 @Controller('auth/unihub/seamless')
 export class SeamlessUniHubController {
   constructor(private readonly service: SeamlessUniHubAuthService) {}
@@ -171,5 +184,22 @@ export class SeamlessUniHubController {
       ip: req.ip,
       userAgent: req.headers['user-agent'],
     });
+  }
+
+  @Post('device-handoff')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async startDeviceHandoff(@Body() dto: SeamlessDeviceHandoffStartDto, @Req() req: Request) {
+    return this.service.startDeviceHandoff(dto, {
+      ip: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
+  }
+
+  @Post('device-handoff/exchange')
+  @HttpCode(200)
+  @Header('Cache-Control', 'no-store')
+  async exchangeDeviceHandoff(@Body() dto: SeamlessDeviceHandoffExchangeDto) {
+    return this.service.exchangeDeviceHandoff(dto);
   }
 }

@@ -1,7 +1,7 @@
 import { startTransition, useCallback, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type MouseEvent, type ReactNode } from 'react';
 import { flushSync } from 'react-dom';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
-import api, { authSessionKey, readAuthSession } from '../../api/client';
+import api, { authSessionKey, readAuthSession, writeAuthSession } from '../../api/client';
 import { apiErrorMessage } from '../../api/error-message';
 import { BrandMark } from '../../components/BrandMark';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
@@ -440,6 +440,68 @@ function UniHubFlow({ directReturn, bound, nativeEntry, workspaceEntry, workspac
   );
 }
 
+type HandoffExchangePayload = {
+  status?: string;
+  access_token?: string;
+  user?: { id: string; mustChangePassword?: boolean };
+};
+
+const inflightHandoffExchanges = new Map<string, Promise<HandoffExchangePayload>>();
+
+function exchangeSeamlessHandoffOnce(handoffCode: string): Promise<HandoffExchangePayload> {
+  let pending = inflightHandoffExchanges.get(handoffCode);
+  if (!pending) {
+    pending = api.post<HandoffExchangePayload>(
+      '/auth/unihub/seamless/device-handoff/exchange',
+      { handoffCode },
+      { timeout: 8000 },
+    ).then(({ data }) => data).finally(() => {
+      window.setTimeout(() => {
+        inflightHandoffExchanges.delete(handoffCode);
+      }, 5_000);
+    });
+    inflightHandoffExchanges.set(handoffCode, pending);
+  }
+  return pending;
+}
+
+function SeamlessHandoffConsumer({ handoffCode, returnTo }: { handoffCode: string; returnTo: string | null }) {
+  const { token, login } = useAuth();
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    let cancelled = false;
+    const fallbackTarget = returnTo
+      ? `/?intent=workspace&returnTo=${encodeURIComponent(returnTo)}#login`
+      : '/?intent=workspace#login';
+
+    void exchangeSeamlessHandoffOnce(handoffCode).then((data) => {
+      if (cancelled) return;
+      if (data?.status === 'issued' && data.access_token && data.user?.id) {
+        if (!login(data.access_token, data.user)) {
+          writeAuthSession(data.access_token, data.user);
+        }
+        if (data.user.mustChangePassword) {
+          navigate('/change-password', { replace: true });
+          return;
+        }
+        navigate(returnTo ?? '/dashboard', { replace: true });
+        return;
+      }
+      navigate(token ? (returnTo ?? '/dashboard') : fallbackTarget, { replace: true });
+    }).catch(() => {
+      if (cancelled) return;
+      navigate(token ? (returnTo ?? '/dashboard') : fallbackTarget, { replace: true });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [handoffCode, login, navigate, returnTo, token]);
+
+  return <SignInProgress />;
+}
+
 export default function UniHubPage({ workspaceCallback }: {
   workspaceCallback?: { confirmationId: string; returnTo: string };
 }) {
@@ -448,6 +510,10 @@ export default function UniHubPage({ workspaceCallback }: {
   const location = useLocation();
   const query = new URLSearchParams(workspaceCallback ? '' : location.search);
   const returnTo = workspaceCallback?.returnTo ?? safeUniHubReturnTo(query.get('returnTo'));
+  const rawSeamlessHandoff = workspaceCallback ? null : query.get('seamless_handoff');
+  const seamlessHandoffCode = rawSeamlessHandoff && /^[A-Za-z0-9_-]{32,128}$/.test(rawSeamlessHandoff)
+    ? rawSeamlessHandoff
+    : null;
   const continuing = Boolean(workspaceCallback) || query.get('continue') === '1';
   const flow = workspaceCallback?.confirmationId ?? query.get('flow');
   const confirmationId = flow && /^[a-f0-9]{64}$/.test(flow) ? flow : null;
@@ -455,7 +521,11 @@ export default function UniHubPage({ workspaceCallback }: {
   const requestedWorkspaceEntry = query.get('entry') === 'workspace';
   const callbackSession = useCallbackSession(continuing ? confirmationId : null, token);
   // A callback only needs the feature flag. Its preview checks the active session.
-  const status = useUniHubStatus(continuing ? null : token, callbackSession !== 'changed');
+  const status = useUniHubStatus(continuing ? null : token, callbackSession !== 'changed' && !seamlessHandoffCode);
+
+  if (seamlessHandoffCode) {
+    return <SeamlessHandoffConsumer handoffCode={seamlessHandoffCode} returnTo={returnTo} />;
+  }
 
   if (callbackSession !== 'changed') {
     if (!status) return workspaceCallback ? <SignInProgress /> : <div role="status" className="py-8 text-center text-gray-500">{t('common.loading')}</div>;
