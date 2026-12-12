@@ -193,7 +193,7 @@ export const BrandPage: React.FC<BrandPageProps> = ({ routeLocale }) => {
       label: zh ? '璇玑 XuanGene 品牌与标志' : 'XuanGene Brand & Mark',
     },
     {
-      href: zh ? 'https://www.quukk.com/brands/knowisp/' : 'https://www.quukk.com/en/brands/knowisp/',
+      href: zh ? 'https://knowisp.quukk.com/brand/' : 'https://knowisp.quukk.com/en/brand/',
       label: zh ? '灵犀 Knowisp 品牌与标志' : 'Knowisp Brand & Mark',
     },
     {
