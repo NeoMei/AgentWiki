@@ -16,6 +16,7 @@ import { BillingProvider } from './features/billing/BillingContext';
 
 const Layout = lazy(() => import('./components/Layout').then((module) => ({ default: module.Layout })));
 const ProductPage = lazy(() => import('./features/about/ProductPage').then((module) => ({ default: module.ProductPage })));
+const BrandPage = lazy(() => import('./features/about/BrandPage').then((module) => ({ default: module.BrandPage })));
 const UniHubPage = lazy(() => import('./features/auth/UniHubPage'));
 const Dashboard = lazy(() => import('./features/dashboard/Dashboard').then((module) => ({ default: module.Dashboard })));
 const NotesPage = lazy(() => import('./features/page-notes/NotesPage').then((module) => ({ default: module.NotesPage })));
@@ -152,6 +153,8 @@ const AppRoutes: React.FC = () => {
         <Route path="/admin" element={<Suspense fallback={<RouteLoading />}><AdminPage /></Suspense>} />
       </Route>
       <Route path="/" element={<Suspense fallback={<RouteLoading />}><ProductPage /></Suspense>} />
+      <Route path="/brand" element={<Suspense fallback={<RouteLoading />}><BrandPage /></Suspense>} />
+      <Route path="/en/brand" element={<Suspense fallback={<RouteLoading />}><BrandPage routeLocale="en" /></Suspense>} />
       <Route path="/unihub" element={<Suspense fallback={<RouteLoading />}><UniHubPage /></Suspense>} />
       <Route path="/guide" element={<Suspense fallback={<RouteLoading />}><GuideLayout><UsageGuide /></GuideLayout></Suspense>} />
       <Route path="/guide/agent-onboard" element={<Suspense fallback={<RouteLoading />}><GuideLayout><OnboardPage /></GuideLayout></Suspense>} />
