@@ -743,8 +743,8 @@ export const SeamlessUniHubAuthPanel: React.FC<{
             autoCapitalize="characters"
             autoComplete="off"
             spellCheck={false}
-            aria-label={zh ? '分销码（选填）' : 'Referral code (optional)'}
-            placeholder={zh ? '分销码 / 邀请码（选填，仅首次注册可绑定）' : 'Referral code (optional, new accounts only)'}
+            aria-label={zh ? '邀请码（选填）' : 'Invitation code (optional)'}
+            placeholder={zh ? '邀请码（选填）' : 'Invitation code (optional)'}
             value={referralCode}
             onChange={(e) => { setReferralCode(e.target.value); setError(''); }}
             disabled={submitting}
