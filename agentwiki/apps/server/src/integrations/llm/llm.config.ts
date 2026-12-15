@@ -28,13 +28,23 @@ export const LLM_PROVIDERS: Record<string, LlmProviderConfig> = {
     defaultApiBaseUrl: 'https://api.deepseek.com/v1',
     models: [
       {
-        id: 'deepseek-v4-flash',
-        name: 'DeepSeek V4 Flash',
+        id: 'deepseek-flash',
+        name: 'DeepSeek V4.1 Flash',
         provider: 'deepseek',
         apiBaseUrl: 'https://api.deepseek.com/v1',
         contextLength: 1_000_000,
-        inputPricePer1kTokens: 0.00014,
-        outputPricePer1kTokens: 0.00028,
+        inputPricePer1kTokens: 0.00015,
+        outputPricePer1kTokens: 0.0006,
+        supportsEmbedding: false,
+      },
+      {
+        id: 'deepseek-v4-flash',
+        name: 'DeepSeek V4 Flash (Legacy)',
+        provider: 'deepseek',
+        apiBaseUrl: 'https://api.deepseek.com/v1',
+        contextLength: 1_000_000,
+        inputPricePer1kTokens: 0.00015,
+        outputPricePer1kTokens: 0.0006,
         supportsEmbedding: false,
       },
       {
@@ -188,7 +198,7 @@ export const OPENROUTER_MODEL_MAP: Record<string, string> = {
   'qwen-plus': 'qwen/qwen-plus',
 };
 
-export const DEFAULT_MODEL = 'deepseek-v4-flash';
+export const DEFAULT_MODEL = 'deepseek-flash';
 export const DEFAULT_GATEWAY = 'openrouter';
 export const DEFAULT_TEXT_GATEWAY = DEFAULT_GATEWAY;
 export const DEFAULT_TEXT_MODELS = ['glm-5.3-flash', 'kimi-for-coding'] as const;
