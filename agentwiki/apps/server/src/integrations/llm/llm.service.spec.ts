@@ -40,7 +40,7 @@ describe('LlmService', () => {
 
     it('should select coder model for coding task', () => {
       const model = service.selectModelForTask('coding');
-      expect(model).toBe('deepseek-v4-flash');
+      expect(model).toBe('deepseek-flash');
     });
   });
 
@@ -56,12 +56,12 @@ describe('LlmService', () => {
 
       expect(mockedAxios.post).toHaveBeenCalledWith(
         'https://openrouter.ai/api/v1/chat/completions',
-        expect.objectContaining({ model: 'deepseek-v4-flash' }),
+        expect.objectContaining({ model: 'deepseek-flash' }),
         expect.objectContaining({
           headers: expect.objectContaining({ Authorization: 'Bearer or-test-key-1234567890' }),
         }),
       );
-      expect(result).toMatchObject({ text: 'legacy route ok', modelId: 'deepseek-v4-flash' });
+      expect(result).toMatchObject({ text: 'legacy route ok', modelId: 'deepseek-flash' });
     });
 
     it('honors an existing direct gateway when Compose supplies an empty text gateway', async () => {
@@ -77,12 +77,12 @@ describe('LlmService', () => {
 
       expect(mockedAxios.post).toHaveBeenCalledWith(
         'https://api.deepseek.com/v1/chat/completions',
-        expect.objectContaining({ model: 'deepseek-v4-flash' }),
+        expect.objectContaining({ model: 'deepseek-flash' }),
         expect.objectContaining({
           headers: expect.objectContaining({ Authorization: 'Bearer deepseek-test-key-1234567890' }),
         }),
       );
-      expect(result).toMatchObject({ text: 'direct route ok', modelId: 'deepseek-v4-flash' });
+      expect(result).toMatchObject({ text: 'direct route ok', modelId: 'deepseek-flash' });
     });
 
     it('uses Quukk GLM 5.3 Flash when the text gateway is explicitly selected', async () => {
@@ -132,7 +132,7 @@ describe('LlmService', () => {
       expect(result).toMatchObject({ text: 'fallback ok', modelId: 'kimi-for-coding' });
     });
 
-    it('uses DeepSeek V4 Flash as the default text model', async () => {
+    it('uses DeepSeek V4.1 Flash as the default text model', async () => {
       envValues.LLM_GATEWAY = 'direct';
       envValues.DEEPSEEK_API_KEY = 'deepseek-test-key-1234567890';
       mockedAxios.post.mockResolvedValueOnce({
@@ -143,12 +143,12 @@ describe('LlmService', () => {
 
       expect(mockedAxios.post).toHaveBeenCalledWith(
         'https://api.deepseek.com/v1/chat/completions',
-        expect.objectContaining({ model: 'deepseek-v4-flash' }),
+        expect.objectContaining({ model: 'deepseek-flash' }),
         expect.objectContaining({
           headers: expect.objectContaining({ Authorization: 'Bearer deepseek-test-key-1234567890' }),
         }),
       );
-      expect(result.modelId).toBe('deepseek-v4-flash');
+      expect(result.modelId).toBe('deepseek-flash');
     });
 
     it('honors LLM_DEFAULT_MODEL when no explicit model is passed', async () => {
