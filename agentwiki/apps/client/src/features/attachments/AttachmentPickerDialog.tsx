@@ -1,7 +1,7 @@
 import { NativeSelect } from '../../components/NativeSelect';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import { apiErrorCode, apiErrorMessage } from '../../api/error-message';
+import { apiErrorCode, apiErrorMessage, attachmentUploadErrorMessage } from '../../api/error-message';
 import { ModalDialog } from '../../components/ModalDialog';
 import { useLanguage } from '../../context/LanguageContext';
 import {
@@ -21,17 +21,33 @@ import type {
 const PAGE_SIZE = 20;
 const ACCEPTED_IMAGES = '.png,.jpg,.jpeg,.webp,.gif';
 
+function sourcePageIdFromLink(value: string): string | undefined {
+  try {
+    const origin = window.location.origin;
+    const url = new URL(value.trim(), origin);
+    if (url.origin === origin && !url.username && !url.password) {
+      return /^\/pages\/([\w-]{1,100})(?:\/edit)?\/?$/u.exec(url.pathname)?.[1];
+    }
+  } catch {
+    return undefined;
+  }
+}
+
 export interface AttachmentPickerDialogProps {
   spaceId: string;
+  canManage?: boolean;
   onClose: () => void;
   onInsert: (canonicalPath: string) => void;
+  onImportFromPage?: (sourcePageId: string) => Promise<{ imported: number; remaining: number }>;
   returnFocusTo?: HTMLElement | null;
 }
 
 export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
   spaceId,
+  canManage = true,
   onClose,
   onInsert,
+  onImportFromPage,
   returnFocusTo,
 }) => {
   const { t } = useLanguage();
@@ -46,6 +62,9 @@ export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
   const [announcement, setAnnouncement] = useState('');
   const [uploadProgress, setUploadProgress] = useState<number | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [sourceUrl, setSourceUrl] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importResult, setImportResult] = useState('');
   const [busyIds, setBusyIds] = useState<Set<string>>(() => new Set());
   const [renameItem, setRenameItem] = useState<AttachmentSummary | null>(null);
   const [renameName, setRenameName] = useState('');
@@ -216,7 +235,7 @@ export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
       await reconciliation;
     } catch (caught) {
       if (!aliveRef.current) return;
-      const message = translatedError(caught, 'attachment.uploadFailed');
+      const message = attachmentUploadErrorMessage(caught, t) ?? translatedError(caught, 'attachment.uploadFailed');
       setError(message);
       setAnnouncement(message);
       setUploadProgress(null);
@@ -300,7 +319,36 @@ export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
     onClose();
   };
 
-  const criteriaLocked = uploading || busyIds.size > 0;
+  const handleImport = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!onImportFromPage || operationRef.current) return;
+    setError(null);
+    setImportResult('');
+    const sourcePageId = sourcePageIdFromLink(sourceUrl);
+    if (!sourcePageId) {
+      setError(t('attachment.importPageLinkInvalid'));
+      return;
+    }
+    operationRef.current = true;
+    setImporting(true);
+    try {
+      const { imported, remaining } = await onImportFromPage(sourcePageId);
+      if (!aliveRef.current) return;
+      setImportResult(t(remaining > 0 ? 'attachment.importPartial' : 'attachment.importComplete', { imported, remaining }));
+      if (imported > 0) await load(0, false);
+    } catch (caught) {
+      if (!aliveRef.current) return;
+      const code = apiErrorCode(caught);
+      setError(code === 'ATTACHMENT_NAME_CONFLICT' ? t('attachment.importNameConflict')
+        : code === 'ATTACHMENT_MISSING' ? t('attachment.importImageUnavailable')
+          : translatedError(caught, 'attachment.importFailed'));
+    } finally {
+      operationRef.current = false;
+      if (aliveRef.current) setImporting(false);
+    }
+  };
+
+  const criteriaLocked = uploading || importing || busyIds.size > 0;
   const insertExisting = (item: AttachmentSummary) => {
     if (!operationRef.current && item.referenceable && item.canonicalPath !== null) {
       onInsert(item.canonicalPath);
@@ -338,6 +386,23 @@ export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
       <input type="file" accept={ACCEPTED_IMAGES} aria-label={t('attachment.upload')} disabled={criteriaLocked} onChange={(event) => void handleUpload(event)} className="sr-only" />
     </label>
 
+    {onImportFromPage ? <details className="mt-4 rounded-lg border px-3 py-2">
+      <summary className="cursor-pointer text-sm font-medium">{t('attachment.importFromPage')}</summary>
+      <form onSubmit={handleImport} className="mt-3 space-y-2">
+        <p className="text-sm text-gray-600">{t('attachment.importDescription')}</p>
+        <label className="block text-sm font-medium">
+          {t('attachment.importPageLink')}
+          <input type="text" value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} disabled={criteriaLocked}
+            className="mt-1 h-10 w-full rounded-lg border px-3 disabled:opacity-50" />
+        </label>
+        <button type="submit" disabled={criteriaLocked || !sourceUrl.trim()}
+          className="min-h-9 rounded-lg border px-3 text-sm font-medium hover:bg-gray-50 disabled:opacity-50">
+          {t(importing ? 'common.loading' : 'attachment.importMissing')}
+        </button>
+        {importResult ? <p role="status" className="text-sm text-gray-700">{importResult}</p> : null}
+      </form>
+    </details> : null}
+
     {uploadProgress !== null ? <p aria-live="polite" role="status" className="mt-2 text-sm text-blue-700">{t('attachment.uploading', { progress: uploadProgress })}</p> : null}
     <p aria-live="polite" className="sr-only">{announcement}</p>
     {error ? <p role="alert" aria-live="assertive" className="mt-3 rounded bg-red-50 p-3 text-sm text-red-700">{error}</p> : null}
@@ -352,9 +417,9 @@ export const AttachmentPickerDialog: React.FC<AttachmentPickerDialogProps> = ({
             {item.status === 'active' && !item.referenceable ? <p className="text-xs text-amber-700">{t('attachment.renameBeforeInsert')}</p> : null}
           </div>
           {item.status === 'active' ? <button type="button" disabled={criteriaLocked || !item.referenceable || item.canonicalPath === null} aria-label={t('attachment.insertNamed', { name: item.displayName })} onClick={() => insertExisting(item)} className="min-h-10 rounded-lg bg-blue-600 px-3 text-sm text-white disabled:opacity-50">{t('attachment.insert')}</button> : null}
-          {item.status === 'active' ? <button type="button" disabled={criteriaLocked} aria-label={t('attachment.renameNamed', { name: item.displayName })} onClick={(event) => startRename(item, event.currentTarget)} className="min-h-10 rounded-lg border px-3 text-sm disabled:opacity-50">{t('attachment.rename')}</button> : null}
-          <button type="button" disabled={criteriaLocked} aria-label={t(item.status === 'active' ? 'attachment.archiveNamed' : 'attachment.restoreNamed', { name: item.displayName })} onClick={() => void mutate(item, item.status === 'active' ? 'archive' : 'restore')} className="min-h-10 rounded-lg border px-3 text-sm disabled:opacity-50">{busy ? t('common.loading') : t(item.status === 'active' ? 'attachment.archive' : 'attachment.restore')}</button>
-          {renameItem?.id === item.id ? <div className="w-full rounded-lg bg-gray-50 p-3" onKeyDown={(event) => {
+          {canManage && item.status === 'active' ? <button type="button" disabled={criteriaLocked} aria-label={t('attachment.renameNamed', { name: item.displayName })} onClick={(event) => startRename(item, event.currentTarget)} className="min-h-10 rounded-lg border px-3 text-sm disabled:opacity-50">{t('attachment.rename')}</button> : null}
+          {canManage ? <button type="button" disabled={criteriaLocked} aria-label={t(item.status === 'active' ? 'attachment.archiveNamed' : 'attachment.restoreNamed', { name: item.displayName })} onClick={() => void mutate(item, item.status === 'active' ? 'archive' : 'restore')} className="min-h-10 rounded-lg border px-3 text-sm disabled:opacity-50">{busy ? t('common.loading') : t(item.status === 'active' ? 'attachment.archive' : 'attachment.restore')}</button> : null}
+          {canManage && renameItem?.id === item.id ? <div className="w-full rounded-lg bg-gray-50 p-3" onKeyDown={(event) => {
             if (event.key === 'Escape') {
               event.stopPropagation();
               cancelRename();

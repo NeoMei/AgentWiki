@@ -19,6 +19,7 @@ export type ContentTreeErrorCode =
   | 'FOLDER_DELETE_IMPACT_CHANGED'
   | 'FOLDER_RESTORE_CONFLICT'
   | 'MARKDOWN_REFERENCE_AMBIGUOUS'
+  | 'CONTENT_TREE_BODY_LIMIT'
   | 'CONTENT_TREE_CONFLICT'
   | 'CONTENT_TREE_REVISION_GONE'
   | 'CONTENT_TREE_CURSOR_INVALID'
@@ -101,6 +102,7 @@ export interface MoveTreeNodeInput {
   nodeId: string;
   targetFolderId: string | null;
   beforeId?: string;
+  sameFolderOnly?: boolean;
   expectedTreeRevision: bigint;
   expectedUpdatedAt: Date;
   actor: ContentTreeActor;

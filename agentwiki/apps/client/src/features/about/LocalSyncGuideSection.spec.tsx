@@ -11,8 +11,8 @@ describe('LocalSyncGuideSection', () => {
 
     expect(screen.getByRole('heading', { name: '从本地知识创建 Wiki' })).toBeInTheDocument();
     expect(screen.getByText('@neomei/agentwiki-local-sync')).toBeInTheDocument();
-    expect(screen.getByText('版本 0.13.5')).toBeInTheDocument();
-    expect(LOCAL_SYNC_PACKAGE_URL).toBe('https://www.npmjs.com/package/@neomei/agentwiki-local-sync/v/0.13.5');
+    expect(screen.getByText('版本 0.13.8')).toBeInTheDocument();
+    expect(LOCAL_SYNC_PACKAGE_URL).toBe('https://www.npmjs.com/package/@neomei/agentwiki-local-sync/v/0.13.8');
     expect(screen.getByText(/已验证自动配置 Codex、Claude Code、OpenCode/)).toBeInTheDocument();
     expect(screen.getByText(/只安装一个名为 agentwiki 的 stdio MCP 网关/)).toBeInTheDocument();
     expect(screen.getByText(/安装只建立连接，不会自动扫描或上传/)).toBeInTheDocument();
@@ -37,7 +37,7 @@ describe('LocalSyncGuideSection', () => {
     for (const command of ['wiki_*', 'local_scan_sources', 'local_read_artifacts', 'knowledge_prepare', 'knowledge_confirm_and_sync', 'knowledge_pull']) {
       expect(within(advanced as HTMLElement).getByText(command)).toBeInTheDocument();
     }
-    expect(within(advanced).getByText('wiki_*').closest('div')).toHaveClass('grid-cols-1', 'sm:grid-cols-[9rem_1fr]');
+    expect(within(advanced).getByText('wiki_*').closest('div')).toHaveClass('grid-cols-1', 'sm:grid-cols-[13.5rem_1fr]');
     expect(advanced.querySelector('dl')).not.toHaveClass('min-w-[32rem]');
   });
 

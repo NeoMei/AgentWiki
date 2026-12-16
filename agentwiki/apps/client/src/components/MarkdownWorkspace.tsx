@@ -51,6 +51,7 @@ interface MarkdownWorkspaceProps extends NoteHighlightProps {
   onModeChange?: (mode: MarkdownMode) => void;
   pageId?: string;
   spaceId?: string;
+  attachmentRevision?: number;
   pages?: PageLinkTarget[];
   onUploadImages?: (files: File[]) => Promise<string[]>;
   onUploadError?: (error: unknown) => void;
@@ -526,6 +527,7 @@ export const MarkdownWorkspace = forwardRef<MarkdownWorkspaceHandle, MarkdownWor
   onChange,
   pageId,
   spaceId,
+  attachmentRevision = 0,
   pages = EMPTY_PAGES,
   onUploadImages,
   onUploadError,
@@ -798,7 +800,7 @@ export const MarkdownWorkspace = forwardRef<MarkdownWorkspaceHandle, MarkdownWor
   editorReferencesRef.current = editorReferences;
   const resolutionScopeIdentity = JSON.stringify([spaceId ?? '', pageId ?? '']);
   const referenceSetIdentity = JSON.stringify(editorReferences.map((reference) => reference.canonicalKey));
-  const resolutionIdentity = `${resolutionScopeIdentity}:${referenceSetIdentity}`;
+  const resolutionIdentity = `${resolutionScopeIdentity}:${referenceSetIdentity}:${attachmentRevision}`;
   const previousResolutionScopeRef = useRef<string | null>(null);
   const [resourceSnapshot, setResourceSnapshot] = useState<{
     identity: string;
@@ -1047,10 +1049,10 @@ export const MarkdownWorkspace = forwardRef<MarkdownWorkspaceHandle, MarkdownWor
       event: ClipboardEvent | DragEvent,
       selection: EditorSelection | null,
     ) => {
-      const files = imageFilesFromTransfer(
-        'clipboardData' in event ? event.clipboardData : event.dataTransfer,
-      );
+      const transfer = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
+      const files = imageFilesFromTransfer(transfer);
       if (files.length === 0) return false;
+      if ('clipboardData' in event && transfer?.getData('text/plain').trim()) return false;
       event.preventDefault();
       if (!selection) {
         onUploadError?.(new Error('Image drop position is not available'));
@@ -1172,6 +1174,7 @@ export const MarkdownWorkspace = forwardRef<MarkdownWorkspaceHandle, MarkdownWor
             <div>
               {value ? (
                 <Markdown
+                  key={attachmentRevision}
                   mode="editor-preview"
                   selectionSourceVersion={selectionSourceVersion}
                   noteHighlights={noteHighlights}

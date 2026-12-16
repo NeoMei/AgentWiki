@@ -1,9 +1,14 @@
-import { Injectable, InternalServerErrorException, UnauthorizedException } from '@nestjs/common';
+import { Injectable, InternalServerErrorException, Optional, UnauthorizedException } from '@nestjs/common';
 import { BusinessException } from '../filters/business-error';
 import { JwtService } from '@nestjs/jwt';
 import { compare, hash } from 'bcryptjs';
-import { createHash } from 'crypto';
+import { createHash, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
+import { UniHubClient } from './unihub/unihub-client';
+import { UniHubNativeSessionService } from './unihub/unihub-native-session.service';
+import { UniHubSessionService } from './unihub/unihub-session.service';
+import { recordUniHubSourceLifecycle, shouldRecordUniHubLifecycle } from './unihub/unihub-lifecycle.service';
+import type { Prisma } from '@prisma/client';
 
 export interface User {
   id: string;
@@ -17,11 +22,23 @@ export interface User {
   password?: string;
 }
 
+interface UniHubSessionInfo {
+  sid: string;
+  expiresAt: number;
+}
+
+type JwtSubject = Pick<User, 'id' | 'email' | 'authVersion' | 'mustChangePassword'> & {
+  type: string;
+  platformRole?: string;
+};
+
 @Injectable()
 export class AuthService {
   constructor(
     private readonly jwtService: JwtService,
     private readonly prisma: PrismaService,
+    private readonly unihubSessions?: UniHubSessionService,
+    @Optional() private readonly uniHubClient?: UniHubClient,
   ) {}
 
   async validatePassword(plain: string, hashed: string): Promise<boolean> {
@@ -32,7 +49,9 @@ export class AuthService {
     return hash(plain, 12);
   }
 
-  signToken(user: User): string {
+  signToken(user: User, session?: UniHubSessionInfo): string;
+  signToken<T extends JwtSubject>(user: T, session: UniHubSessionInfo): string;
+  signToken(user: JwtSubject, session?: UniHubSessionInfo): string {
     const payload = {
       sub: user.id,
       email: user.email,
@@ -41,10 +60,25 @@ export class AuthService {
       authVersion: user.authVersion ?? 0,
       passwordChangeRequired: user.mustChangePassword ?? false,
     };
-    return this.jwtService.sign(payload);
+    if (!session) {
+      return this.jwtService.sign(user.type === 'human' ? { ...payload, jti: randomUUID() } : payload);
+    }
+    const iat = Math.floor(Date.now() / 1_000);
+    if (user.type !== 'human' || !session.sid || !Number.isSafeInteger(session.expiresAt) ||
+        session.expiresAt <= iat) {
+      throw new UnauthorizedException('Invalid UniHub session');
+    }
+    return this.jwtService.sign(
+      { ...payload, unihubSid: session.sid, iat },
+      { expiresIn: session.expiresAt - iat },
+    );
   }
 
-  async validateJwtUser(userId: string): Promise<{
+  get nativeJwtRevocationEnabled(): boolean {
+    return this.uniHubClient?.lifecycleEnabled === true;
+  }
+
+  async validateJwtUser(userId: string, unihubSid?: string, nativeFingerprint?: string): Promise<{
     userId: string;
     email: string;
     name?: string;
@@ -53,6 +87,13 @@ export class AuthService {
     authVersion?: number;
     mustChangePassword?: boolean;
   } | null> {
+    if (unihubSid !== undefined &&
+        (typeof unihubSid !== 'string' || !unihubSid || !await this.unihubSessions?.verify(unihubSid, userId))) {
+      return null;
+    }
+    if (unihubSid === undefined && nativeFingerprint !== undefined && this.nativeJwtRevocationEnabled &&
+        await UniHubNativeSessionService.isRevoked(this.prisma, userId, nativeFingerprint)) return null;
+    // Local account state can change while UniHub verifies the source session.
     const user = await this.prisma.user.findUnique({
       where: { id: userId, deletedAt: null, type: 'human' },
       select: {
@@ -84,7 +125,15 @@ export class AuthService {
     const keyHash = createHash('sha256').update(apiKey).digest('hex');
     const credential = await this.prisma.apiKeyCredential.findUnique({
       where: { keyHash },
-      include: { user: true },
+      select: {
+        id: true,
+        expiresAt: true,
+        revokedAt: true,
+        scopes: true,
+        user: {
+          select: { id: true, email: true, type: true, platformRole: true, deletedAt: true, lockedAt: true },
+        },
+      },
     });
     if (credential && (
       credential.revokedAt ||
@@ -147,7 +196,7 @@ export class AuthService {
     const user = await this.prisma.user.findUnique({
       where: { email, deletedAt: null, type: 'human' },
       select: {
-        id: true, email: true, name: true, type: true, platformRole: true,
+        id: true, email: true, name: true, avatarUrl: true, type: true, platformRole: true,
         password: true, lockedAt: true, authVersion: true, mustChangePassword: true,
       },
     });
@@ -163,6 +212,7 @@ export class AuthService {
       access_token: token,
       user: {
         id: user.id, email: user.email, name: user.name,
+        avatarUrl: user.avatarUrl ?? null,
         type: user.type, platformRole: user.platformRole,
         mustChangePassword: user.mustChangePassword,
       },
@@ -184,7 +234,10 @@ export class AuthService {
       const token = this.signToken(user as User);
       return {
         access_token: token,
-        user: { id: user.id, email: user.email, name: user.name, type: user.type, platformRole: user.platformRole },
+        user: {
+          id: user.id, email: user.email, name: user.name, avatarUrl: user.avatarUrl ?? null,
+          type: user.type, platformRole: user.platformRole,
+        },
       };
     } catch (error: any) {
       if (error.code === 'P2002') {
@@ -212,23 +265,33 @@ export class AuthService {
       throw new BusinessException('AUTH_PASSWORD_POLICY', 'Password must be at least 8 characters');
     }
     const hashed = await this.hashPassword(newPassword);
-    const updated = await this.prisma.user.update({
-      where: { id: userId },
+    const change = (db: Prisma.TransactionClient, enforceVersion = false) => db.user.update({
+      where: enforceVersion
+        ? { id: userId, authVersion: user.authVersion, lockedAt: null, deletedAt: null, mustChangePassword: true }
+        : { id: userId },
       data: {
         password: hashed,
         mustChangePassword: false,
         authVersion: { increment: 1 },
       },
       select: {
-        id: true, email: true, name: true, type: true,
+        id: true, email: true, name: true, avatarUrl: true, type: true,
         platformRole: true, authVersion: true, mustChangePassword: true,
       },
     });
+    const updated = shouldRecordUniHubLifecycle()
+      ? await this.prisma.$transaction(async tx => {
+        const result = await change(tx, true);
+        await recordUniHubSourceLifecycle(tx, userId, result.authVersion - 1);
+        return result;
+      })
+      : await change(this.prisma);
     const token = this.signToken(updated as User);
     return {
       access_token: token,
       user: {
         id: updated.id, email: updated.email, name: updated.name,
+        avatarUrl: updated.avatarUrl ?? null,
         type: updated.type, platformRole: updated.platformRole,
         mustChangePassword: false,
       },

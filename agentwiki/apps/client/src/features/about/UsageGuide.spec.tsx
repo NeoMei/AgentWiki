@@ -46,13 +46,16 @@ describe('UsageGuide Agent connection flow', () => {
   it('presents a generic Agent flow with OpenCode as the verified example', () => {
     renderGuide();
 
-    expect(screen.getByRole('link', { name: 'AgentWiki' })).toHaveAttribute('href', '/');
+    expect(screen.getByRole('link', { name: '天枢' })).toHaveAttribute('href', '/');
     expect(screen.getByRole('link', { name: '首页' })).toBeInTheDocument();
     expect(within(screen.getByRole('navigation', { name: '主导航' })).getByRole('link', { name: '使用指南' }))
       .toHaveAttribute('aria-current', 'page');
     expect(screen.getByRole('link', { name: '工作台' })).toHaveAttribute('href', '/?intent=workspace#login');
     expect(screen.getByRole('link', { name: '快速开始' })).toHaveAttribute('href', '/guide');
     expect(screen.getByRole('link', { name: 'Agent 自助接入' })).toHaveAttribute('href', '/guide/agent-onboard');
+    expect(screen.getByText(/确认接入计划后.*创建一个智能体/)).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '已有智能体的接入与授权' })).toBeInTheDocument();
+    expect(screen.getByText(/重新接入请打开原智能体/)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '连接 Obsidian' })).toHaveAttribute('href', '/guide/obsidian');
     expect(screen.getByRole('link', { name: '项目解读' })).toHaveAttribute('href', '/guide/docs');
     expect(screen.getByRole('heading', { name: '生成统一网关接入指令' })).toBeInTheDocument();
@@ -84,6 +87,13 @@ describe('UsageGuide Agent connection flow', () => {
     const guideText = document.body.textContent || '';
     expect(guideText).not.toMatch(/配置权限范围|权限面板|凭据范围|可用权限范围|根据 scope 自动推导|审核者|完全授权|普通凭据区创建/);
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
+
+    const toc = screen.getByRole('navigation', { name: '本页目录' });
+    expect(within(toc).getByRole('link', { name: '上手流程' })).toHaveAttribute('href', '#workflow');
+    expect(within(toc).getByRole('link', { name: '已有智能体接入' })).toHaveAttribute('href', '#existing-agent');
+    expect(within(toc).getByRole('link', { name: '本地知识同步' })).toHaveAttribute('href', '#local-sync');
+    expect(within(toc).getByRole('link', { name: '权限模型' })).toHaveAttribute('href', '#permissions');
+    expect(within(toc).getByRole('link', { name: '工作区能力' })).toHaveAttribute('href', '#capabilities');
   });
 });
 

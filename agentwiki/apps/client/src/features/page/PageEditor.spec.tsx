@@ -4,6 +4,7 @@ import { EditorSelection } from '@codemirror/state';
 import { EditorView } from '@codemirror/view';
 import { Link, MemoryRouter, Outlet, Route, RouterProvider, Routes, createMemoryRouter, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { exceedsPageContentLimit } from '@agentwiki/shared';
 import api from '../../api/client';
 import { LanguageSwitcher } from '../../components/LanguageSwitcher';
 import { LanguageProvider } from '../../context/LanguageContext';
@@ -55,6 +56,10 @@ const socketMock = vi.hoisted(() => {
   return { handlers, socket };
 });
 
+vi.mock('@agentwiki/shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@agentwiki/shared')>();
+  return { ...actual, exceedsPageContentLimit: vi.fn(actual.exceedsPageContentLimit) };
+});
 vi.mock('../../api/client', () => ({ default: { get: vi.fn(), patch: vi.fn(), post: vi.fn(), delete: vi.fn() } }));
 vi.mock('../../context/AuthContext', () => ({
   useAuth: () => ({ user: authMock.user }),
@@ -1887,6 +1892,21 @@ describe('PageEditor remote update safety', () => {
     expect(contentTreeMocks.getContentTreeRevision).toHaveBeenCalledWith('space-1', expect.any(AbortSignal));
   });
 
+  it('keeps an oversized body in the editor and explains the page limit before saving', async () => {
+    queuePages({ data: page() });
+    renderEditor();
+    const save = await screen.findByRole('button', { name: 'Save' });
+    const longBody = 'Oversized local draft';
+    vi.mocked(exceedsPageContentLimit).mockReturnValueOnce(true);
+
+    editContent(longBody);
+    fireEvent.click(save);
+
+    expect(await screen.findByText(/exceeds the 10 MiB text limit/u)).toBeVisible();
+    expect(contentEditorValue()).toBe(longBody);
+    expect(pagePatchCalls()).toHaveLength(0);
+  });
+
   it('does not PATCH after navigating away while the structural tree head is pending', async () => {
     const head = deferred<string>();
     contentTreeMocks.getContentTreeRevision.mockReturnValue(head.promise);
@@ -2634,17 +2654,17 @@ describe('PageEditor remote update safety', () => {
     expect(contentEditorValue()).toBe('Admin page edit');
   });
 
-  it('enables attachment picker and paste for the dedicated owner/editor capability', async () => {
+  it('enables attachment picker and paste with upload permission alone', async () => {
     attachmentMocks.uploadAttachment.mockResolvedValue(attachment('allowed.png'));
     queuePages({ data: page({
-      capabilities: { canEdit: true, canManageAttachments: true },
+      capabilities: { canEdit: true, canManageAttachments: false, canUploadAttachments: true },
     }) });
     renderEditor();
 
     expect(await screen.findByRole('button', { name: 'Image attachments' })).toBeEnabled();
     pasteImage(new File(['png'], 'allowed.png', { type: 'image/png' }));
 
-    await waitFor(() => expect(attachmentMocks.uploadAttachment).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(contentEditorValue()).toContain('![[assets/allowed.png]]'));
   });
 
   it('picker upload inserts the final suffixed server name and enables save', async () => {
@@ -2858,6 +2878,22 @@ describe('PageEditor remote update safety', () => {
 
     expect(contentEditorValue()).toBe('Completely replaced remote content');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+  });
+
+  it('explains invalid image uploads and keeps the draft available for retry', async () => {
+    attachmentMocks.uploadAttachment
+      .mockRejectedValueOnce({ response: { status: 400, data: { code: 'BAD_REQUEST' } } })
+      .mockResolvedValueOnce(attachment('valid.png'));
+    queuePages({ data: page({ capabilities: { canEdit: true, canManageAttachments: true } }) });
+    renderEditor();
+
+    await screen.findByRole('button', { name: 'Image attachments' });
+    pasteImage(new File(['png'], 'invalid.png', { type: 'image/png' }));
+    expect(await screen.findByText(/check its file name, format, and dimensions/i)).toBeInTheDocument();
+    expect(contentEditorValue()).toBe('Original content');
+
+    pasteImage(new File(['png'], 'valid.png', { type: 'image/png' }));
+    await waitFor(() => expect(contentEditorValue()).toContain('![[assets/valid.png]]'));
   });
 
   it('clears an attachment failure when navigating from page A to page B', async () => {

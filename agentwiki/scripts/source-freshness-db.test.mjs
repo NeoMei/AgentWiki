@@ -29,7 +29,7 @@ test('source generations, receipts, revocation and atomic reviewed publication i
   let schema;
   await withCollaborationTestDatabase(baseDatabaseUrl, async scope => {
     schema = scope.schemaName;
-    assert.equal(scope.migrationTreeDigest, '91187a50faf4b7128751a33b199fcbeafd4642eae5d0963651c3aaec60095d78');
+    assert.equal(scope.migrationTreeDigest, '33c2b1096754b44a8a94257b6ee1c5b2e570dc322c36fd6739bf5679dc3103d7');
     const db = new PrismaClient({ datasources: { db: { url: scope.databaseUrl } } });
     const authorization = new AuthorizationService(db);
     const freshness = new SourceFreshnessService(db, authorization);

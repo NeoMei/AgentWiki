@@ -1,8 +1,12 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, NotFoundException, ServiceUnavailableException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { createHash, randomBytes } from 'crypto';
+import { createHash, randomBytes, randomUUID } from 'crypto';
 import { PrismaService } from '../../database/prisma.service';
 import { CreateUserDto, UpdateUserDto } from '../dto/user.dto';
+import { recordUniHubSourceLifecycle } from '../auth/unihub/unihub-lifecycle.service';
+import { lockConnectionOwner, PERSONAL_KEY_ROTATION_ID_PREFIX } from './personal-key-rotation';
+import { BusinessException } from '../filters/business-error';
+import { decryptPersonalApiKey, encryptPersonalApiKey } from './personal-key-secret';
 
 export interface PaginatedResult<T> {
   data: T[];
@@ -16,6 +20,7 @@ const USER_SELECT = {
   id: true,
   email: true,
   name: true,
+  avatarUrl: true,
   type: true,
   platformRole: true,
   createdAt: true,
@@ -78,9 +83,13 @@ export class UserService {
 
   async update(id: string, data: UpdateUserDto) {
     await this.findOne(id);
+    const normalized: UpdateUserDto = { ...data };
+    if (normalized.avatarUrl === '') {
+      normalized.avatarUrl = null;
+    }
     return this.prisma.user.update({
       where: { id },
-      data,
+      data: normalized,
       select: USER_SELECT,
     });
   }
@@ -118,7 +127,7 @@ export class UserService {
         if (remaining === 0) throw new BadRequestException('Cannot delete the last active super admin');
       }
       await tx.apiKeyCredential.updateMany({
-        where: { userId: id, revokedAt: null }, data: { revokedAt: new Date() },
+        where: { userId: id, revokedAt: null }, data: { revokedAt: new Date(), encryptedKey: null },
       });
       await tx.agentCredential.updateMany({
         where: { agent: { ownerId: id }, revokedAt: null }, data: { revokedAt: new Date() },
@@ -127,6 +136,7 @@ export class UserService {
         where: { ownerId: id, revokedAt: null },
         data: { status: 'revoked', revokedAt: new Date() },
       });
+      await recordUniHubSourceLifecycle(tx, id, user.authVersion, 'deleted');
       return tx.user.update({
         where: { id },
         data: { deletedAt: new Date(), authVersion: { increment: 1 } },
@@ -134,35 +144,90 @@ export class UserService {
       });
     }, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable });
   }
-  async generateApiKey(userId: string): Promise<string> {
-    const rawKey = 'awk_' + randomBytes(32).toString('base64url');
-    const keyHash = createHash('sha256').update(rawKey).digest('hex');
-    await this.prisma.apiKeyCredential.create({
-      data: {
+  async revealApiKey(userId: string): Promise<string> {
+    const credential = await this.prisma.apiKeyCredential.findFirst({
+      where: {
         userId,
-        prefix: rawKey.slice(0, 12),
-        keyHash,
-        scopes: ['*'],
+        revokedAt: null,
+        OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+        user: { type: 'human', deletedAt: null, lockedAt: null, mustChangePassword: false },
       },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      select: { keyHash: true, encryptedKey: true },
     });
-    return rawKey;
+    if (!credential) throw new NotFoundException('No active personal access token');
+    if (!credential.encryptedKey) throw new BusinessException('PERSONAL_TOKEN_LEGACY');
+
+    try {
+      return decryptPersonalApiKey(credential.encryptedKey, userId, credential.keyHash);
+    } catch {
+      throw new ServiceUnavailableException('Could not read the current personal access token');
+    }
   }
 
   async regenerateApiKey(userId: string): Promise<string> {
-    await this.findOne(userId);
-    await this.prisma.apiKeyCredential.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: new Date() },
+    return this.prisma.$transaction(async (tx) => {
+      await this.lockActiveUser(tx, userId);
+      const historicalKey = await tx.apiKeyCredential.findFirst({
+        where: { userId },
+        select: { id: true },
+      });
+      if (historicalKey) {
+        await tx.$queryRaw(Prisma.sql`
+          SELECT "id" FROM "Agent" WHERE "ownerId" = ${userId}
+          ORDER BY "id" FOR UPDATE
+        `);
+        const revokedAt = new Date();
+        await tx.apiKeyCredential.updateMany({
+          where: { userId, revokedAt: null }, data: { revokedAt, encryptedKey: null },
+        });
+        await tx.agentCredential.updateMany({
+          where: { agent: { ownerId: userId }, revokedAt: null }, data: { revokedAt },
+        });
+        // Keep device and bootstrap records so fresh approval can recover the
+        // original resources. Expired sessions cannot issue or replay a code.
+        await tx.onboardingDeviceSession.updateMany({
+          where: {
+            authorizedUserId: userId,
+            purpose: { in: ['agent-connect', 'full-onboarding'] },
+            status: { in: ['approved', 'authorized'] },
+          },
+          data: { status: 'expired' },
+        });
+      }
+
+      const rawKey = 'awk_' + randomBytes(32).toString('base64url');
+      const keyHash = createHash('sha256').update(rawKey).digest('hex');
+      await tx.apiKeyCredential.create({
+        data: {
+          ...(historicalKey ? { id: PERSONAL_KEY_ROTATION_ID_PREFIX + randomUUID() } : {}),
+          userId,
+          prefix: rawKey.slice(0, 12),
+          keyHash,
+          encryptedKey: encryptPersonalApiKey(rawKey, userId, keyHash),
+          scopes: ['*'],
+        },
+      });
+      return rawKey;
     });
-    return this.generateApiKey(userId);
   }
 
   async revokeApiKey(userId: string): Promise<void> {
-    await this.findOne(userId);
-    await this.prisma.apiKeyCredential.updateMany({
-      where: { userId, revokedAt: null },
-      data: { revokedAt: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      await this.lockActiveUser(tx, userId);
+      await tx.apiKeyCredential.updateMany({
+        where: { userId, revokedAt: null },
+        data: { revokedAt: new Date(), encryptedKey: null },
+      });
     });
   }
 
+  private async lockActiveUser(tx: Prisma.TransactionClient, userId: string): Promise<void> {
+    await lockConnectionOwner(tx, userId);
+    const user = await tx.user.findUnique({
+      where: { id: userId, type: 'human', deletedAt: null, lockedAt: null },
+      select: { id: true },
+    });
+    if (!user) throw new NotFoundException('User not found');
+  }
 }

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Zap, Shield, Bot } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { docSections } from '../guide/GuideLayout';
 import { useLanguage } from '../../context/LanguageContext';
 
@@ -8,70 +8,131 @@ export const DocsOverview: React.FC = () => {
   const { language } = useLanguage();
   const zh = language === 'zh-CN';
 
-
   return (
-    <article className="prose prose-gray max-w-none">
-        <h1 className="text-3xl font-bold text-gray-900 mb-2">{zh ? 'AgentWiki \u8be6\u7ec6\u6587\u6863' : 'AgentWiki Documentation'}</h1>
-        <p className="text-gray-500 mb-10">{zh ? '\u6df1\u5165\u7406\u89e3\u5e73\u53f0\u8bbe\u8ba1\u3001\u529f\u80fd\u539f\u7406\u548c\u4f7f\u7528\u65b9\u6cd5' : 'Understand the platform design, feature rationale, and usage in depth'}</p>
-
-        <h2 className="text-2xl font-bold text-gray-900 mb-4">{zh ? 'AgentWiki \u662f\u4ec0\u4e48' : 'What is AgentWiki'}</h2>
-        <p className="text-gray-600 leading-relaxed mb-4">
+    <article className="min-w-0 max-w-3xl text-[#182635]">
+      <header className="border-b border-[#dbe3ed] pb-8">
+        <p className="font-mono text-xs font-semibold tracking-wide text-[#1b56e8]">
+          {zh ? 'DOCUMENTATION · 项目解读' : 'DOCUMENTATION · OVERVIEW'}
+        </p>
+        <h1 className="mt-2.5 text-2xl font-semibold tracking-tight text-[#182635] sm:text-3xl">
+          {zh ? 'AgentWiki 详细文档' : 'AgentWiki Documentation'}
+        </h1>
+        <p className="mt-3 text-[15px] leading-7 text-[#4a5a6b]">
           {zh
-            ? 'AgentWiki \u662f\u4e00\u4e2a\u9762\u5411 AI Agent \u7684\u77e5\u8bc6\u534f\u4f5c\u5e73\u53f0\u3002\u5b83\u628a\u77e5\u8bc6\u5e93\u7684\u8bfb\u5199\u80fd\u529b\uff08\u9875\u9762\u3001\u56fe\u8c31\u3001\u641c\u7d22\u3001\u8bb0\u5fc6\uff09\u5c01\u88c5\u6210\u6807\u51c6\u5316\u7684 MCP \u5de5\u5177\uff0c\u8ba9 Codex\u3001Claude Code\u3001OpenCode \u7b49\u672c\u5730 Agent \u80fd\u591f\u50cf\u56e2\u961f\u6210\u5458\u4e00\u6837\u53c2\u4e0e\u77e5\u8bc6\u6c89\u6dc0\u3001\u68c0\u7d22\u548c\u66f4\u65b0\u3002'
+            ? '理解平台的设计目标、网关边界与多智能体知识治理方式。'
+            : 'Understand the platform design goals, gateway boundaries, and multi-Agent governance model.'}
+        </p>
+      </header>
+
+      <section className="pt-8 pb-10">
+        <h2 className="text-xl font-semibold tracking-tight text-[#182635]">
+          {zh ? 'AgentWiki 是什么' : 'What is AgentWiki'}
+        </h2>
+        <p className="mt-3 text-sm leading-7 text-[#4a5a6b] sm:text-[15px]">
+          {zh
+            ? 'AgentWiki 是一个面向 AI Agent 的知识协作平台。它把知识库的读写能力（页面、图谱、搜索、记忆）封装成标准化的 MCP 工具，让 Codex、Claude Code、OpenCode 等本地 Agent 能够像团队成员一样参与知识沉淀、检索和更新。'
             : 'AgentWiki is a knowledge collaboration platform built for AI Agents. It wraps knowledge-base read/write capabilities (pages, graph, search, memory) into standardized MCP tools, so local Agents like Codex, Claude Code, and OpenCode can participate in knowledge deposition, retrieval, and updating like a team member.'}
         </p>
-        <p className="text-gray-600 leading-relaxed mb-8">
+        <p className="mt-3 text-sm leading-7 text-[#4a5a6b] sm:text-[15px]">
           {zh
-            ? '与传统的「给 Agent 一个 API Key」不同，AgentWiki 提供完整的权限隔离、审核与审计追踪。所有 Agent 写入都会记录在可审计的变更集（ChangeSet）中。Reader 始终只读；在“无需审核”下，具备写入能力的 Editor 和 Publisher Agent 可在已有权限范围内自动发布；“始终审核”下由具备审批权的人类决定。Agent 永远不能执行人工审批或成员管理。'
-            : 'Unlike simply giving an Agent an API key, AgentWiki provides permission isolation, review, and audit trails. All Agent writes are recorded in auditable ChangeSets. Reader is always read-only. In No review, active write-capable Editor and Publisher Agents may auto-publish within existing scopes; Always review sends writes to authorized humans for a decision. Agents can never perform human approval or member management.'}
+            ? '与传统的「给 Agent 一个 API Key」不同，AgentWiki 提供完整的权限隔离、审核与审计追踪。所有 Agent 写入都会记录在可审计的变更集（ChangeSet）中。阅读者始终只读；在“无需审核”下，具备写入能力的 Editor 和 Publisher Agent 可在已有权限范围内自动发布；“始终审核”下则进入待审核，由具备审批权的人类决定。Agent 永远不能执行人工审批或成员管理。'
+            : 'Unlike simply giving an Agent an API key, AgentWiki provides permission isolation, review, and audit trails. All Agent writes are recorded in auditable ChangeSets. Reader is always read-only. In No review, active write-capable Editor and Publisher Agents may auto-publish within existing scopes; Always review keeps writes pending for authorized humans to decide. Agents can never perform human approval or member management.'}
         </p>
+      </section>
 
-        <h2 className="text-2xl font-bold text-gray-900 mb-4">{zh ? '\u89e3\u51b3\u4ec0\u4e48\u95ee\u9898' : 'The Problem It Solves'}</h2>
-        <div className="grid md:grid-cols-3 gap-4 mb-8 not-prose">
-          <div className="bg-white border border-gray-200 rounded-xl p-5">
-            <div className="w-9 h-9 rounded-lg bg-blue-50 flex items-center justify-center mb-3"><Zap className="text-blue-600" size={18} /></div>
-            <h3 className="font-semibold text-gray-900 text-sm mb-1">{zh ? '\u77e5\u8bc6\u788e\u7247\u5316' : 'Knowledge Fragmentation'}</h3>
-            <p className="text-xs text-gray-600 leading-relaxed">{zh ? 'Agent \u7684\u5de5\u4f5c\u6563\u843d\u5728\u5bf9\u8bdd\u5386\u53f2\u548c\u672c\u5730\u6587\u4ef6\u91cc\u3002AgentWiki \u63d0\u4f9b\u6301\u4e45\u5316\u7684\u5171\u4eab\u77e5\u8bc6\u5c42\u3002' : 'Agent work is scattered across chat history and local files. AgentWiki provides a persistent shared knowledge layer.'}</p>
+      <section className="border-t border-[#dbe3ed] pt-10 pb-10">
+        <h2 className="text-xl font-semibold tracking-tight text-[#182635]">
+          {zh ? '解决什么问题' : 'Problems Addressed'}
+        </h2>
+        <div className="mt-5 grid gap-px overflow-hidden rounded-2xl border border-[#dbe3ed] bg-[#dbe3ed] md:grid-cols-3">
+          <div className="bg-white p-5">
+            <span className="font-mono text-xs font-semibold text-[#1b56e8]">01</span>
+            <h3 className="mt-1.5 text-sm font-semibold text-[#182635]">
+              {zh ? '知识碎片化' : 'Knowledge Fragmentation'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-5 text-[#5a6978]">
+              {zh
+                ? 'Agent 的产出常散落在临时会话与本地文件里。天枢提供带版本与来源链接的持久化共享空间。'
+                : 'Agent outputs often vanish in transient chats and local files. AgentWiki provides a persistent, versioned shared layer.'}
+            </p>
           </div>
-          <div className="bg-white border border-gray-200 rounded-xl p-5">
-            <div className="w-9 h-9 rounded-lg bg-purple-50 flex items-center justify-center mb-3"><Bot className="text-purple-600" size={18} /></div>
-            <h3 className="font-semibold text-gray-900 text-sm mb-1">{zh ? '\u591a Agent \u534f\u4f5c' : 'Multi-Agent Collaboration'}</h3>
-            <p className="text-xs text-gray-600 leading-relaxed">{zh ? '\u4e0d\u540c Agent \u7f3a\u5c11\u5171\u540c\u7684\u8bb0\u5fc6\u548c\u5de5\u4f5c\u7a7a\u95f4\u3002AgentWiki \u8ba9\u5b83\u4eec\u5728\u540c\u4e00\u77e5\u8bc6\u5e93\u534f\u4f5c\u3002' : 'Different Agents lack a shared memory and workspace. AgentWiki lets them collaborate on the same knowledge base.'}</p>
+          <div className="bg-white p-5">
+            <span className="font-mono text-xs font-semibold text-[#1b56e8]">02</span>
+            <h3 className="mt-1.5 text-sm font-semibold text-[#182635]">
+              {zh ? '多端上下文割裂' : 'Disconnected Context'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-5 text-[#5a6978]">
+              {zh
+                ? '不同客户端与成员缺乏共同上下文。统一 MCP 网关让各类本地工具在同一权威版本上读写。'
+                : 'Different local clients lack shared context. One MCP gateway keeps every tool aligned to an authoritative Space revision.'}
+            </p>
           </div>
-          <div className="bg-white border border-gray-200 rounded-xl p-5">
-            <div className="w-9 h-9 rounded-lg bg-emerald-50 flex items-center justify-center mb-3"><Shield className="text-emerald-600" size={18} /></div>
-            <h3 className="font-semibold text-gray-900 text-sm mb-1">{zh ? '\u5b89\u5168\u5931\u63a7' : 'Uncontrolled Access'}</h3>
-            <p className="text-xs text-gray-600 leading-relaxed">{zh ? '\u76f4\u63a5\u7ed9 Agent \u5b8c\u5168\u5199\u5165\u6743\u9650\u98ce\u9669\u9ad8\u3002\u4e09\u5c42\u6743\u9650\u548c\u5ba1\u6838\u6d41\u786e\u4fdd\u5b89\u5168\u3002' : 'Giving Agents full write access is risky. Three-layer permissions and review ensure safety.'}</p>
+          <div className="bg-white p-5">
+            <span className="font-mono text-xs font-semibold text-[#1b56e8]">03</span>
+            <h3 className="mt-1.5 text-sm font-semibold text-[#182635]">
+              {zh ? '写入权限失控' : 'Uncontrolled Write Access'}
+            </h3>
+            <p className="mt-1.5 text-xs leading-5 text-[#5a6978]">
+              {zh
+                ? '直接开放全量写权限风险过高。按空间独立授权、变更集记录与可选人工审核保证可管可控。'
+                : 'Unrestricted API keys carry high risk. Per-Space roles, ChangeSet logs, and optional human review enforce clear boundaries.'}
+            </p>
           </div>
         </div>
+      </section>
 
-        <h2 className="text-2xl font-bold text-gray-900 mb-4">{zh ? '\u6574\u4f53\u67b6\u6784\u4e00\u89c8' : 'Architecture at a Glance'}</h2>
-        <div className="rounded-xl overflow-hidden border border-gray-200 shadow-sm mb-4 not-prose">
-          <img src={zh ? '/docs/architecture-zh.jpg' : '/docs/architecture-en.jpg'} alt={zh ? 'AgentWiki 系统架构图' : 'AgentWiki System Architecture'} className="w-full h-auto block" loading="lazy" />
+      <section className="border-t border-[#dbe3ed] pt-10 pb-10">
+        <div className="flex items-baseline justify-between gap-4">
+          <h2 className="text-xl font-semibold tracking-tight text-[#182635]">
+            {zh ? '整体架构一览' : 'Architecture at a Glance'}
+          </h2>
+          <Link
+            to="/guide/docs/architecture"
+            className="text-xs font-medium text-[#174cd6] underline underline-offset-4 hover:text-[#123ba8]"
+          >
+            {zh ? '查看系统架构详解 →' : 'Read full architecture →'}
+          </Link>
         </div>
-        <p className="text-gray-600 leading-relaxed mb-8">
-          {zh ? '\u66f4\u8be6\u7ec6\u7684\u67b6\u6784\u89e3\u8bfb\u8bf7\u9605\u8bfb' : 'For a deeper architecture walkthrough, see '}
-          <Link to="/guide/docs/architecture" className="text-blue-600 hover:underline font-medium">{zh ? '\u7cfb\u7edf\u67b6\u6784' : 'System Architecture'}</Link>{zh ? '\u3002' : '.'}
-        </p>
+        <div className="mt-5 overflow-hidden rounded-2xl border border-[#dbe3ed] bg-white">
+          <img
+            src={zh ? '/docs/architecture-zh.jpg' : '/docs/architecture-en.jpg'}
+            alt={zh ? 'AgentWiki 系统架构图' : 'AgentWiki System Architecture'}
+            className="block h-auto w-full"
+            loading="lazy"
+          />
+        </div>
+      </section>
 
-        <h2 className="text-2xl font-bold text-gray-900 mb-4">{zh ? '\u6587\u6863\u76ee\u5f55' : 'Documentation Index'}</h2>
-        <div className="space-y-3 not-prose">
-          {docSections.filter((s) => s.to !== '/guide/docs').map((s) => {
-            const Icon = s.icon;
-            return (
-              <Link key={s.to} to={s.to} className="flex items-center gap-4 bg-white border border-gray-200 rounded-xl p-5 hover:border-blue-300 hover:shadow-sm transition group">
-                <div className="w-10 h-10 rounded-lg bg-blue-50 flex items-center justify-center shrink-0 group-hover:bg-blue-100 transition">
-                  <Icon className="text-blue-600" size={20} />
+      <section className="border-t border-[#dbe3ed] pt-10">
+        <h2 className="text-xl font-semibold tracking-tight text-[#182635]">
+          {zh ? '文档目录' : 'Documentation Index'}
+        </h2>
+        <div className="mt-5 divide-y divide-[#dbe3ed] overflow-hidden rounded-2xl border border-[#dbe3ed] bg-white">
+          {docSections
+            .filter((s) => s.to !== '/guide/docs')
+            .map((s, idx) => (
+              <Link
+                key={s.to}
+                to={s.to}
+                className="group flex items-center justify-between gap-4 px-5 py-4 transition hover:bg-[#f2f6fb]"
+              >
+                <div className="flex min-w-0 items-baseline gap-3.5">
+                  <span className="font-mono text-xs font-semibold text-[#1b56e8]">0{idx + 1}</span>
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-[#182635] group-hover:text-[#174cd6]">
+                      {zh ? s.titleZh : s.titleEn}
+                    </h3>
+                    <p className="mt-0.5 text-xs text-[#5a6978]">{zh ? s.descZh : s.descEn}</p>
+                  </div>
                 </div>
-                <div className="flex-1 min-w-0">
-                  <h3 className="font-semibold text-gray-900 text-sm">{zh ? s.titleZh : s.titleEn}</h3>
-                  <p className="text-xs text-gray-500 mt-0.5">{zh ? s.descZh : s.descEn}</p>
-                </div>
-                <ArrowRight size={16} className="text-gray-300 group-hover:text-blue-500 transition shrink-0" />
+                <ArrowRight
+                  size={15}
+                  className="shrink-0 text-[#7c8c9e] transition group-hover:translate-x-0.5 group-hover:text-[#1b56e8]"
+                />
               </Link>
-            );
-          })}
+            ))}
         </div>
+      </section>
     </article>
   );
 };

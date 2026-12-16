@@ -86,6 +86,73 @@ describe('AssistQueue task processing', () => {
     expect(row.status).toBe(reason === 'cancelled' ? 'cancelled' : 'running');
   });
 
+  it('cannot write a recovered task after the same worker claims a fresh lease', async () => {
+    const sessions = { executionContext: async () => ({ history: [] }) };
+    const queue = new AssistQueue(prisma, config, runner, gateway, new AuthorizationService(prisma), new SpaceRevisionWriterService(prisma, {} as any), sessions as any);
+    const firstLease = Date.now() + 60_000;
+    const row: any = { status: 'running', leaseOwner: (queue as any).workerId, leaseExpiresAt: new Date(firstLease), result: null };
+    prisma.assistTask.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const lease = where.leaseExpiresAt;
+      if (row.status !== where.status || row.leaseOwner !== where.leaseOwner
+        || lease?.equals && row.leaseExpiresAt.getTime() !== lease.equals.getTime()
+        || lease?.gt && row.leaseExpiresAt <= lease.gt) return { count: 0 };
+      Object.assign(row, data); return { count: 1 };
+    });
+    runner.run.mockImplementation(async (input: any) => {
+      // The old lease expired and this same process reclaimed the row. The
+      // stale attempt must not write progress or publish its late answer.
+      row.leaseExpiresAt = new Date(firstLease + 60_000);
+      row.result = { terminal: 'fresh attempt' };
+      input.onProgress?.({ phase: 'generating', attempt: 1 });
+      input.onAnswerText('late answer');
+      return { summary: 'late answer' };
+    });
+    await (queue as any).processOne({ id: 't1', spaceId: 'space-1', requestedByUserId: 'user-1', sessionId: 's1', pageId: 'page-1', mode: 'question', intent: 'why', pageSnapshot: {}, leaseExpiresAtMs: firstLease });
+    expect(row.result).toEqual({ terminal: 'fresh attempt' });
+    expect(row.status).toBe('running');
+    expect(prisma.assistTask.updateMany.mock.calls.some(([input]: any[]) => input.data.status === 'done')).toBe(false);
+  });
+
+  it('keeps the new same-worker attempt running when the expired runtime rejects late', async () => {
+    jest.useFakeTimers();
+    const sessions = { executionContext: async () => ({ history: [] }) };
+    const queue = new AssistQueue(prisma, config, runner, gateway, new AuthorizationService(prisma), new SpaceRevisionWriterService(prisma, {} as any), sessions as any);
+    const firstLease = Date.now() + 1000;
+    const row: any = { status: 'running', leaseOwner: (queue as any).workerId, leaseExpiresAt: new Date(firstLease), result: null };
+    prisma.assistTask.updateMany.mockImplementation(async ({ where, data }: any) => {
+      const lease = where.leaseExpiresAt;
+      if (row.status !== where.status || row.leaseOwner !== where.leaseOwner
+        || lease?.equals && row.leaseExpiresAt.getTime() !== lease.equals.getTime()
+        || lease?.gt && row.leaseExpiresAt <= lease.gt) return { count: 0 };
+      Object.assign(row, data); return { count: 1 };
+    });
+    let started!: () => void, failRuntime!: () => void;
+    let signal: AbortSignal | undefined;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const blocked = new Promise<void>(resolve => { failRuntime = resolve; });
+    runner.run.mockImplementation(async (input: any) => {
+      signal = input.signal; started();
+      await blocked;
+      throw new Error('Expired runtime finally stopped');
+    });
+    const pending = (queue as any).processOne({ id: 't1', spaceId: 'space-1', requestedByUserId: 'user-1', sessionId: 's1', pageId: 'page-1', mode: 'question', intent: 'why', pageSnapshot: {}, leaseExpiresAtMs: firstLease });
+    try {
+      await entered;
+      await jest.advanceTimersByTimeAsync(1001);
+      expect(signal?.aborted).toBe(true);
+      // Another free concurrency slot recovered and claimed this task while
+      // its old runtime was still shutting down in the same process.
+      row.leaseExpiresAt = new Date(Date.now() + 60_000);
+      row.result = { progress: { phase: 'generating', attempt: 2 } };
+      failRuntime(); await pending;
+      expect(row.status).toBe('running');
+      expect(row.result).toEqual({ progress: { phase: 'generating', attempt: 2 } });
+    } finally {
+      failRuntime(); await pending;
+      jest.useRealTimers();
+    }
+  });
+
   it('stops an in-flight progress transaction before marking a runtime failure terminal', async () => {
     let progressEntered!: () => void;
     const entered = new Promise<void>(resolve => { progressEntered = resolve; });
@@ -319,6 +386,35 @@ describe('AssistQueue task processing', () => {
     expect(prisma.assistTask.update).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['budget_exhausted', 'timeout'], ['timeout', 'timeout'], ['invalid_output', 'invalid_output'],
+    ['auth_failed', 'service_unavailable'], ['no_models', 'service_unavailable'],
+    ['configuration_error', 'service_unavailable'], ['rate_limited', 'rate_limited'], ['output_limit', 'output_limit'],
+  ])('retains a safe session failure category for %s without provider details', async (code, expected) => {
+    const sessions = { executionContext: async () => ({ history: [] }) };
+    const queue = new AssistQueue(prisma, config, runner, gateway, new AuthorizationService(prisma), new SpaceRevisionWriterService(prisma, {} as any), sessions as any);
+    runner.run.mockRejectedValue(new OpencodeRoutingError(`OpenCode routing failed: ${code}`, {
+      summary: 'SECRET provider response', raw: 'SECRET body', model: 'SECRET model',
+      attempts: [{ model: 'SECRET model', tier: 'paid', durationMs: 300_000, status: 'failed', errorCode: 'timeout', usage: EMPTY_USAGE, cost: 0 }],
+    }));
+    await (queue as any).processOne({ id: 't1', spaceId: 'space-1', requestedByUserId: 'user-1', sessionId: 's1', pageId: 'page-1', mode: 'auto', intent: 'update', pageSnapshot: {} });
+    const failed = prisma.assistTask.updateMany.mock.calls.map((call: any[]) => call[0].data).find((data: any) => data.status === 'failed');
+    expect(failed.result).toEqual({ failure: { code: expected } });
+    expect(JSON.stringify({ error: failed.error, result: failed.result })).not.toContain('SECRET');
+  });
+
+  it('reports the final timeout even when an earlier model hit its output limit', async () => {
+    const sessions = { executionContext: async () => ({ history: [] }) };
+    const queue = new AssistQueue(prisma, config, runner, gateway, new AuthorizationService(prisma), new SpaceRevisionWriterService(prisma, {} as any), sessions as any);
+    runner.run.mockRejectedValue(new OpencodeRoutingError('OpenCode routing failed: budget_exhausted', {
+      summary: 'Failed', attempts: [{ model: 'primary', tier: 'paid', durationMs: 1, status: 'failed', errorCode: 'output_limit', usage: EMPTY_USAGE, cost: 0 }],
+    }));
+    await (queue as any).processOne({ id: 't1', spaceId: 'space-1', requestedByUserId: 'user-1', sessionId: 's1', pageId: 'page-1', mode: 'auto', intent: 'update', pageSnapshot: {} });
+    const failed = prisma.assistTask.updateMany.mock.calls.map((call: any[]) => call[0].data).find((data: any) => data.status === 'failed');
+    expect(failed.result).toEqual({ failure: { code: 'timeout' } });
+    expect(failed.error).toContain('timed out');
+  });
+
   it('absorbs and logs tick failures', async () => {
     const queue = createQueue();
     jest.spyOn(queue as any, 'tick').mockRejectedValue(new Error('database unavailable'));
@@ -347,6 +443,7 @@ describe('AssistQueue task processing', () => {
       mode: 'question', intent: 'why', status: 'running', createdAt: version, attempts: 1, maxAttempts: 3,
       leaseOwner: 'expired-worker', leaseExpiresAt: new Date(Date.now() - 1),
       pageSnapshot: { content: 'source', updatedAt: version.toISOString() }, context: { pageId: 'page-1', references: [], noteIds: [] },
+      progressText: 'Unfinished answer from the previous worker',
       result: { progress: { phase: 'finalizing', attempt: 2 } } };
     const matches = (where: any) => Object.entries(where).every(([key, value]: any) => {
       if (key === 'space') return true;
@@ -392,13 +489,17 @@ describe('AssistQueue task processing', () => {
     try {
       await (queue as any).recoverExpiredLeases();
       expect(row.status).toBe('queued');
+      expect(row.progressText).toBe('');
       expect((await sessions.get('s1', 'user-1')).turns[0]).not.toHaveProperty('progress');
+      // Also tolerate queued rows recovered by a previous deployed worker.
+      row.progressText = 'Abandoned answer persisted before this worker started';
       jest.setSystemTime(Date.now() + 15_001);
       await (queue as any).tick();
       await startup;
       const claimed = (await sessions.get('s1', 'user-1')).turns[0];
       expect(claimed.status).toBe('running');
       expect(claimed).not.toHaveProperty('progress');
+      expect(claimed.progressText).toBe('');
       expect(runner.run).not.toHaveBeenCalled();
       releaseStartup();
       await fresh;
@@ -421,6 +522,20 @@ describe('AssistQueue task processing', () => {
       where: { id: { in: ['t1'] }, status: 'running', leaseExpiresAt: { lte: expect.any(Date) } },
       data: expect.objectContaining({ status: 'failed', error: 'Assistant retry budget exhausted' }),
     }));
+  });
+
+  it('clears abandoned answer state when expired execution exhausts its retries', async () => {
+    const row: any = { id: 't1', status: 'running', attempts: 3, maxAttempts: 3,
+      progressText: 'Unfinished answer', result: { progress: { phase: 'generating' } } };
+    prisma.assistTask.findMany.mockResolvedValue([{ ...row }]);
+    prisma.assistTask.updateMany.mockImplementation(async ({ data }: any) => {
+      Object.assign(row, data);
+      return { count: 1 };
+    });
+    await (createQueue() as any).recoverExpiredLeases();
+    expect(row.status).toBe('failed');
+    expect(row.progressText).toBe('');
+    expect(row.result).toBe(Prisma.DbNull);
   });
   const scopedTask = () => ({
     id: 't1', spaceId: 'space-1', requestedByUserId: 'user-1', pageId: 'page-1', intent: 'polish',

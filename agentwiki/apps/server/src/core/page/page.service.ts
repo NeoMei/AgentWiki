@@ -1,7 +1,7 @@
 import { SourceFreshnessService, EVIDENCE_READ_FIELDS } from '../source-freshness/source-freshness.service';
 import { sourceGenerationInvalidation } from './source-generation';
 import { assertPageTitle } from './page-title';
-import { Injectable, NotFoundException } from '@nestjs/common';
+import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { CreatePageDto, UpdatePageDto } from '../dto/page.dto';
 import { BusinessException } from '../filters/business-error';
@@ -12,8 +12,9 @@ import { randomUUID } from 'crypto';
 import { GraphMaintenance } from '../../knowledge-graph/graph-maintenance';
 import { PageTemplateService } from '../../page-templates/page-template.service';
 import { AuthorizationService, type Principal } from '../authorization/authorization.service';
-import { ContentTreeService } from '../../content-tree/content-tree.service';
+import { ContentTreeService, MUTATION_TRANSACTION_TIMEOUT_MS } from '../../content-tree/content-tree.service';
 import { ContentTreeError } from '../../content-tree/content-tree.types';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 
 export interface PaginatedResult<T> {
   data: T[];
@@ -71,6 +72,7 @@ export class PageService {
     private readonly pageTemplates: PageTemplateService,
     private readonly authorization: AuthorizationService,
     private readonly contentTree: ContentTreeService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   private slugify(text: string): string {
@@ -90,6 +92,7 @@ export class PageService {
       where: { id: data.spaceId, deletedAt: null },
     });
     if (!space) throw new NotFoundException('Space not found');
+    await this.quota?.assertCanCreatePages(data.spaceId, 1, principal.userId);
 
     const slug = data.slug || (this.slugify(data.title) + '-' + Date.now().toString(36));
     const userId = principal.userId;
@@ -203,7 +206,7 @@ export class PageService {
       // would refresh its contentHash before indexPage runs and defeat the
       // hash short-circuit.
       return { ...created, syncPath: placement.syncPath, path: placement.syncPath };
-    });
+    }, { timeout: MUTATION_TRANSACTION_TIMEOUT_MS });
 
     try {
       await this.searchService.indexPage(page.id);
@@ -484,7 +487,7 @@ export class PageService {
         });
       }
       return { ...result, path: result.syncPath };
-    });
+    }, { timeout: MUTATION_TRANSACTION_TIMEOUT_MS });
 
     try {
       await this.searchService.indexPage(id);
@@ -501,9 +504,13 @@ export class PageService {
   }
 
   async getVersionHistory(pageId: string) {
-    await this.requirePage(pageId);
+    const page = await this.requirePage(pageId);
+    const retention = await this.quota?.getHistoryCutoffDate(page.spaceId);
     const versions = await this.prisma.pageVersion.findMany({
-      where: { pageId },
+      where: {
+        pageId,
+        ...(retention?.cutoff ? { createdAt: { gte: retention.cutoff } } : {}),
+      },
       include: { author: { select: AUTHOR_SELECT } },
       orderBy: { createdAt: 'desc' },
     });
@@ -520,6 +527,7 @@ export class PageService {
     principal: Principal,
   ) {
     const visiblePage = await this.requirePage(pageId);
+    const retention = await this.quota?.getHistoryCutoffDate(visiblePage.spaceId, principal.userId);
 
     const restored = await this.prisma.$transaction(async (tx) => {
       await this.authorization.lockLiveHumanPrincipal(tx, principal);
@@ -536,6 +544,19 @@ export class PageService {
         where: { id: versionId, pageId },
       });
       if (!version) throw new NotFoundException('Version not found');
+      if (retention?.cutoff && version.createdAt < retention.cutoff) {
+        throw new BusinessException(
+          'QUOTA_HISTORY_LIMIT_EXCEEDED',
+          `当前方案（${retention.tierName}）仅支持回溯最近 ${retention.historyDays} 天的版本历史，请升级套餐以恢复更早版本`,
+          {
+            tier: retention.tier,
+            tierName: retention.tierName,
+            resource: 'history_days',
+            limitDays: retention.historyDays,
+            upgradeRequired: true,
+          },
+        );
+      }
       const page = await tx.page.findUnique({
         where: { id: pageId, deletedAt: null },
       });
@@ -632,7 +653,7 @@ export class PageService {
         actor: { userId: principal.userId },
       });
       return { ...updated, path: updated.syncPath };
-    });
+    }, { timeout: MUTATION_TRANSACTION_TIMEOUT_MS });
 
     try {
       await this.searchService.indexPage(pageId);
@@ -721,7 +742,7 @@ export class PageService {
       });
       await tx.pageSearchDocument.deleteMany({ where: { pageId: archived.id } });
       return { ...archived, path: archived.syncPath };
-    });
+    }, { timeout: MUTATION_TRANSACTION_TIMEOUT_MS });
 
     try {
       await this.searchService.deletePageIndex(id);

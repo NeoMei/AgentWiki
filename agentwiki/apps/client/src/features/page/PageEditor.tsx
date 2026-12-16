@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useLayoutEffect, useState, useRef, useMe
 import { Link, useLocation, useNavigate, useNavigationType, useParams } from 'react-router-dom';
 import { io, Socket } from 'socket.io-client';
 import api from '../../api/client';
-import { apiErrorMessage } from '../../api/error-message';
+import { apiErrorMessage, attachmentUploadErrorMessage } from '../../api/error-message';
 import { getContentTreeRevision } from '../../api/content-tree';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -15,6 +15,7 @@ import { SavePageAsTemplateDialog } from '../page-templates/SavePageAsTemplateDi
 import type { CompositeTemplateCapabilities } from '../page-templates/compositeTemplateTypes';
 import { PageAgentBindingDialog } from '../page-templates/PageAgentBindingDialog';
 import { listPageTemplates } from '../page-templates/pageTemplateApi';
+import { exceedsPageContentLimit } from '@agentwiki/shared';
 import { truncateValidatorLength } from '../page-templates/validatorLength';
 import { listCompositeTemplates } from '../page-templates/compositeTemplateApi';
 import type { AssistRequest } from './AgentAssistPanel';
@@ -24,6 +25,8 @@ import { applyCandidateToDraft, type AssistSnapshot, type AssistCandidate } from
 import { captureAssistTarget } from './assistTargets';
 import { captureReadingSelection } from '../agent-session/readingSelection';
 import { PersonalNotesPanel } from './PersonalNotesPanel';
+import { NotesScopePanel } from './NotesScopePanel';
+import { NotesReturnLink, notesReturnSearch } from './NotesReturnLink';
 import { usePersonalNotes } from './usePersonalNotes';
 import { SelectionNoteComposer } from './SelectionNoteComposer';
 import { locateReadingNote, resolvePersonalNoteHighlights } from './personalNoteHighlights';
@@ -32,7 +35,7 @@ import { canRestoreDraft, type AuthorizedDraftPage } from './localDrafts';
 import { useLocalDraft } from './useLocalDraft';
 import { LocalDraftNotice } from './LocalDraftNotice';
 import { AttachmentPickerDialog } from '../attachments/AttachmentPickerDialog';
-import { uploadAttachment } from '../attachments/attachmentApi';
+import { importPageImages, uploadAttachment } from '../attachments/attachmentApi';
 import { formatAttachmentReference } from '../attachments/attachmentReference';
 import 'highlight.js/styles/github.css';
 import { useOptionalSpaceWorkspace, usePageWorkspaceIdentity } from '../space-workspace/SpaceWorkspaceContext';
@@ -58,7 +61,7 @@ interface Page {
   spaceId: string;
   folderId?: string | null;
   updatedAt: string;
-  capabilities?: { canEdit?: boolean; canManageAttachments?: boolean };
+  capabilities?: { canEdit?: boolean; canManageAttachments?: boolean; canUploadAttachments?: boolean };
   provenance?: PageInfoPanelProps['provenance'];
   sourceStatus?: PageInfoPanelProps['sourceStatus'];
   evidence?: PageInfoPanelProps['evidence'];
@@ -208,6 +211,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
   const [moreActionsPosition, setMoreActionsPosition] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
   const [templateDialogSnapshot, setTemplateDialogSnapshot] = useState<TemplateDialogSnapshot | null>(null);
   const [attachmentPickerOpen, setAttachmentPickerOpen] = useState(false);
+  const [attachmentRevision, setAttachmentRevision] = useState(0);
   const [bindingDialogOpen, setBindingDialogOpen] = useState(false);
   const [compositeCapability, setCompositeCapability] = useState<{
     identity: string;
@@ -319,7 +323,8 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
     && compositeCapability?.identity === templateCapabilityIdentity ? compositeCapability.capabilities : {};
   const bindingEnabled = compositeCapabilities.canBindAgent === true;
   const templateCreationBlocked = isDirty || saving || remoteUpdate !== null;
-  const attachmentEnabled = !writeUnavailable && page?.capabilities?.canManageAttachments === true
+  const attachmentEnabled = !writeUnavailable && page !== null
+    && (page.capabilities?.canUploadAttachments ?? page.capabilities?.canManageAttachments) === true
     && page.id === id
     && page.format === 'markdown'
     && mode === 'edit'
@@ -460,7 +465,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
     localDraft.suspend();
     const accepted = pageRef.current;
     if (accepted) {
-      const revoked = { ...accepted, capabilities: { ...accepted.capabilities, canEdit: false, canManageAttachments: false } };
+      const revoked = { ...accepted, capabilities: { ...accepted.capabilities, canEdit: false, canManageAttachments: false, canUploadAttachments: false } };
       pageRef.current = revoked;
       setPage(revoked);
     }
@@ -896,7 +901,8 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
 
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     debounceTimerRef.current = setTimeout(() => {
-      if (pageRef.current?.capabilities?.canEdit !== false && socketRef.current && socketRef.current.connected) {
+      if (pageRef.current?.capabilities?.canEdit !== false && socketRef.current?.connected
+        && !exceedsPageContentLimit(newContent)) {
         socketRef.current.emit('contentChange', {
           pageId: id,
           content: newContent,
@@ -908,7 +914,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
 
   const handleImageUploadError = useCallback((error: unknown) => {
     if (error instanceof StaleAttachmentUploadError || !mountedRef.current || !attachmentEnabled) return;
-    showStatus({ kind: 'error', text: t('attachment.uploadFailed') }, 'attachment', 5000);
+    showStatus({ kind: 'error', text: attachmentUploadErrorMessage(error, t) ?? t('attachment.uploadFailed') }, 'attachment', 5000);
   }, [attachmentEnabled, showStatus, t]);
 
   const handleUploadImages = useCallback(async (files: File[]) => {
@@ -1031,6 +1037,13 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
       showStatus({ kind: 'error', text: t('editor.titleRequired') }, 'save');
       return;
     }
+    if (exceedsPageContentLimit(content)) {
+      showStatus({
+        kind: 'error',
+        text: t('editor.contentTooLong'),
+      }, 'save', 5000);
+      return;
+    }
     const requestedId = id;
     const requestedSpaceId = baseline.spaceId;
     const requestedRouteGeneration = routeGenerationRef.current;
@@ -1100,12 +1113,19 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
         || routeGenerationRef.current !== requestedRouteGeneration
         || activePageIdRef.current !== requestedId
       ) return;
+      const errorCode = err.response?.data?.error?.code;
+      const missingAttachments = errorCode === 'ATTACHMENT_MISSING';
+      const spaceTooLarge = errorCode === 'SPACE_TOO_LARGE';
       showStatus({
         kind: 'error',
-        text: t('editor.saveFailed', { message: err.response?.data?.message || t('common.notAvailable') }),
+        text: missingAttachments
+          ? t('attachment.importSaveHelp')
+          : spaceTooLarge
+            ? t('editor.spaceContentTooLarge')
+            : t('editor.saveFailed', { message: err.response?.data?.message || t('common.notAvailable') }),
       }, 'save', 5000);
       if ([401, 403, 404].includes(err.response?.status)) { readableUserIdRef.current = null; invalidateWriteCapability(); }
-      if (err.response?.status === 409) {
+      if (err.response?.status === 409 && !missingAttachments && !spaceTooLarge) {
         dismissedRemoteRevisionRef.current = null;
         void loadPage(false, true);
       }
@@ -1192,6 +1212,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
           </button>
         )}
         <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:justify-end" data-testid="editor-actions">
+          <NotesReturnLink />
           <button
             type="button"
             onClick={() => {
@@ -1207,7 +1228,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
                 const sourceOffset = Number(nearestBlock?.dataset.markdownSourceStart);
                 if (position && Number.isFinite(sourceOffset)) position = { ...position, sourceOffset };
               }
-              guardedNavigate(`/pages/${id}`, {
+              guardedNavigate(`/pages/${id}${notesReturnSearch(location.search)}`, {
                 state: { workspacePosition: position ? { ...position, pageId: page.id } : null },
               });
             }}
@@ -1407,7 +1428,9 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
           {(notesMounted || notesOpen) && panelReadable ? <>
           {!personalNotes.loaded ? <p role="status" className="mb-2 text-sm text-gray-500">{language === 'zh-CN' ? '正在加载页面笔记…' : 'Loading page notes…'}</p> : null}
           {personalNotes.conflict ? <p role="alert" className="mb-2 text-sm text-amber-800">{language === 'zh-CN' ? '所选笔记原文已变动、定位不唯一或内容过长，请检查后重试。' : 'Selected passages changed, are ambiguous, or exceed the request limit. Review them before retrying.'}</p> : null}
-          <PersonalNotesPanel stageForSession key={personalNotes.identityKey} identityKey={personalNotes.identityKey} syncing={personalNotes.syncing} onRetrySync={personalNotes.retrySync} source={content} notes={personalNotes.notes} activeNoteId={notesOpen ? activeNoteId : null} onLocate={locateNote} onClearActive={() => setActiveNote(null)} storageUnavailable={personalNotes.storageUnavailable} disabled={!personalNotes.loaded || !!personalNotes.assistRequest} onResolve={personalNotes.resolve} onReopen={personalNotes.reopen} onDelete={personalNotes.remove} onDispatch={(ids) => { if (personalNotes.dispatch(ids)) { setSelectionRequest(null); openCollaboration('assist'); } }} />
+          <NotesScopePanel key={personalNotes.identityKey} spaceId={page.spaceId} pageId={page.id} pageTitle={title || page.title} notes={personalNotes.notes} activeNoteId={activeNoteId} activation={activeNote}>
+            <PersonalNotesPanel stageForSession identityKey={personalNotes.identityKey} syncing={personalNotes.syncing} onRetrySync={personalNotes.retrySync} source={content} notes={personalNotes.notes} activeNoteId={notesOpen ? activeNoteId : null} onLocate={locateNote} onClearActive={() => setActiveNote(null)} storageUnavailable={personalNotes.storageUnavailable} disabled={!personalNotes.loaded || !!personalNotes.assistRequest} onResolve={personalNotes.resolve} onReopen={personalNotes.reopen} onReply={personalNotes.reply} onDelete={personalNotes.remove} onDispatch={(ids) => { if (personalNotes.dispatch(ids)) { setSelectionRequest(null); openCollaboration('assist'); } }} />
+          </NotesScopePanel>
           </> : null}
           </div>
           <div role="tabpanel" id={`${panelIdPrefix}-panel-assist`} aria-labelledby={`${panelIdPrefix}-tab-assist`} hidden={!assistOpen} className="agent-session-host min-h-0 flex-1 flex-col">
@@ -1509,6 +1532,7 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
             onRequestAssist={notesWritable ? requestSelectionAssist : undefined}
             pageId={page.id}
             spaceId={page.spaceId}
+            attachmentRevision={attachmentRevision}
             onUploadImages={attachmentEnabled ? handleUploadImages : undefined}
             onUploadError={attachmentEnabled ? handleImageUploadError : undefined}
           />
@@ -1562,8 +1586,17 @@ export const PageEditor: React.FC<{ workspaceRef?: React.MutableRefObject<Markdo
       {attachmentPickerOpen && attachmentEnabled ? (
         <AttachmentPickerDialog
           spaceId={page.spaceId}
+          canManage={page.capabilities?.canManageAttachments === true}
           returnFocusTo={attachmentButtonRef.current}
           onClose={() => setAttachmentPickerOpen(false)}
+          onImportFromPage={async (sourcePageId) => {
+            const source = internalWorkspaceRef.current?.currentValue() ?? contentRef.current;
+            const result = await importPageImages(page.spaceId, sourcePageId, page.id, source);
+            if (mountedRef.current && activePageIdRef.current === page.id && result.imported > 0) {
+              setAttachmentRevision((revision) => revision + 1);
+            }
+            return result;
+          }}
           onInsert={(canonicalPath) => {
             if (!attachmentEnabled) return;
             internalWorkspaceRef.current?.insertText(formatAttachmentReference(canonicalPath));

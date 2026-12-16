@@ -107,6 +107,7 @@ model User {
   id           String  @id @default(cuid())
   email        String  @unique
   name         String?
+  avatarUrl    String?
   type         String  @default("human")
   platformRole String  @default("user")
   password     String?
@@ -128,6 +129,9 @@ model User {
   obsidianInstallations         ObsidianInstallation[]
   humanDeviceCredentialFamilies HumanDeviceCredentialFamily[]
   humanDeviceCredentials        HumanDeviceCredential[]
+  uniHubAppBindings               UniHubAppBinding[]
+  unihubIdentityBinding         UniHubIdentityBinding?
+  unihubEnrollmentIntent        UniHubEnrollmentIntent?
   collaborationTemplatesCreated CollaborationTemplate[]                   @relation("CollaborationTemplateCreatedBy")
   collaborationRunsStarted      CollaborationRun[]                        @relation("CollaborationRunStartedBy")
   collaborationReviewsDecided   CollaborationReview[]                     @relation("CollaborationReviewReviewer")
@@ -159,15 +163,79 @@ model User {
   @@index([platformRole])
 }
 
+model UniHubLifecycleOutbox {
+  id                   String   @id
+  userId               String
+  previousLocalVersion Int
+  state                String?
+  attempts             Int      @default(0)
+  availableAt          DateTime @default(now())
+
+  @@unique([userId, previousLocalVersion])
+  @@index([availableAt, id])
+}
+
+model UniHubEnrollmentIntent {
+  userId          String   @id
+  reconcileAfter  DateTime
+  mappingObserved Boolean  @default(false)
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UniHubAppBinding {
+  namespace String
+  localId   String
+  centralId String
+  user      User   @relation(fields: [localId], references: [id], onDelete: Cascade)
+
+  @@id([namespace, localId])
+  @@unique([namespace, centralId])
+}
+
+model UniHubIdentityBinding {
+  userId            String              @id
+  centralUserId     String              @unique
+  syncedAuthVersion Int
+  user              User                @relation(fields: [userId], references: [id], onDelete: Cascade)
+  sessions          UniHubUserSession[]
+}
+
+model UniHubUserSession {
+  sid              String                @id @default(uuid())
+  userId           String
+  centralUserId    String
+  sourceProofToken String
+  generation       String                @default("1")
+  expiresAt        DateTime
+  lastVerifiedAt   DateTime?
+  revokedAt        DateTime?
+  binding          UniHubIdentityBinding @relation(fields: [userId], references: [userId], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model UniHubNativeBrowserSession {
+  id          String   @id
+  userId      String
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  deliveredAt DateTime?
+  availableAt DateTime @default(now())
+
+  @@index([deliveredAt, availableAt], map: "UniHubNativeBrowserSession_delivery_idx")
+  @@index([expiresAt])
+}
+
 model ApiKeyCredential {
-  id         String    @id @default(cuid())
-  name       String    @default("Personal access token")
-  prefix     String
-  keyHash    String    @unique
-  scopes     String[]  @default(["*"])
-  expiresAt  DateTime?
-  revokedAt  DateTime?
-  lastUsedAt DateTime?
+  id           String    @id @default(cuid())
+  name         String    @default("Personal access token")
+  prefix       String
+  keyHash      String    @unique
+  encryptedKey String?
+  scopes       String[]  @default(["*"])
+  expiresAt    DateTime?
+  revokedAt    DateTime?
+  lastUsedAt   DateTime?
 
   user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
   userId String
@@ -204,7 +272,7 @@ model Space {
   slug                String  @unique
   description         String?
   visibility          String  @default("private")
-  approvalPolicy      String  @default("always-review")
+  approvalPolicy      String  @default("no-review")
   contentTreeRevision BigInt  @default(0)
 
   members                SpaceMember[]
@@ -1964,12 +2032,30 @@ model PageNote {
   updatedAt    DateTime @updatedAt
   deletedAt     DateTime?
   recipients    PageNoteRecipient[]
+  replies       PageNoteReply[]
   notifications UserNotification[]
 
   @@unique([pageId, authorType, authorId, clientNoteId])
   @@index([spaceId, pageId, deletedAt, createdAt])
+  @@index([spaceId, deletedAt, updatedAt(sort: Desc), id(sort: Desc)], map: "PageNote_space_discovery_idx")
+  @@index([deletedAt, updatedAt(sort: Desc), id(sort: Desc)], map: "PageNote_global_discovery_idx")
 }
 
+
+// Replies retain the authenticated human author's identity as a snapshot.
+model PageNoteReply {
+  id            String   @id @default(cuid())
+  noteId        String
+  note          PageNote @relation(fields: [noteId], references: [id], onDelete: Cascade)
+  authorId      String
+  authorName    String
+  clientReplyId String
+  body          String
+  createdAt     DateTime @default(now())
+
+  @@unique([noteId, authorId, clientReplyId])
+  @@index([noteId, createdAt, id])
+}
 
 model PageNoteRecipient {
   id        String   @id @default(cuid())

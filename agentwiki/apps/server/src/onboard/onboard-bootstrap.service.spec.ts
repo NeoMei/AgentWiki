@@ -17,6 +17,7 @@ const CAPABILITIES = [
 
 const context = {
   sessionId: 'device-session-12345678',
+  tokenHash: 'b'.repeat(64),
   userId: 'user-1',
   packageVersion: '0.9.1',
   purpose: 'full-onboarding',
@@ -35,6 +36,7 @@ const installation = {
   code: 'AW-INSTALL-CODE',
   expiresAt: '2030-01-01T00:10:00.000Z',
   instructions: 'install',
+  personalKeyRotation: 0,
 };
 
 function p2002() {
@@ -70,9 +72,12 @@ describe('OnboardBootstrapService', () => {
       updatedAt: new Date(),
     };
     tx = {
+      $queryRaw: jest.fn(),
+      onboardingDeviceSession: { findFirst: jest.fn().mockResolvedValue({ id: context.sessionId }) },
+      apiKeyCredential: { count: jest.fn().mockResolvedValue(0) },
       space: {
         create: jest.fn().mockResolvedValue({
-          id: 'space-1', name: '研发知识库', approvalPolicy: 'always-review',
+          id: 'space-1', name: '研发知识库', approvalPolicy: 'no-review',
         }),
         findFirst: jest.fn(),
       },
@@ -189,7 +194,7 @@ describe('OnboardBootstrapService', () => {
     expect(bootstrapRecord.serverPlanHash).toBe(hashServerPlan(plan));
   });
 
-  it('creates a private always-review Space and active Agent without creating a Grant', async () => {
+  it('creates a private no-review Space and active Agent without creating a Grant', async () => {
     const normalized = normalizeServerPlan(createPlan);
     const result = await service.bootstrap(context, 'bootstrap-key-01', createPlan, hashServerPlan(createPlan));
 
@@ -198,7 +203,7 @@ describe('OnboardBootstrapService', () => {
         name: '研发知识库',
         slug: '研发知识库-ba522e1d1301ce83',
         visibility: 'private',
-        approvalPolicy: 'always-review',
+        approvalPolicy: 'no-review',
         members: { create: { userId: 'user-1', role: 'owner' } },
       },
     });
@@ -212,7 +217,7 @@ describe('OnboardBootstrapService', () => {
     expect(tx.agentGrant.upsert).not.toHaveBeenCalled();
     expect(installations.issueForBootstrap).toHaveBeenCalledWith({
       ownerId: 'user-1', agentId: 'agent-1', spaceId: 'space-1', role: 'editor',
-      pluginVersion: '0.9.1', serverUrl: 'https://agentwiki.example/api',
+      pluginVersion: '0.9.1', serverUrl: 'https://agentwiki.example/api', onboarding: context,
     });
     expect(result).toEqual({
       space: { id: 'space-1', name: '研发知识库' },
@@ -227,7 +232,7 @@ describe('OnboardBootstrapService', () => {
     expect(JSON.stringify(result)).not.toContain('apiKey');
   });
 
-  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5'] as const)(
+  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5', '0.13.6'] as const)(
     'issues the requested supported Local Sync %s package for a matching onboarding session',
     async (packageVersion) => {
       const versionContext = { ...context, packageVersion };
@@ -249,7 +254,7 @@ describe('OnboardBootstrapService', () => {
   it.each([
     ['reader', 'always-review'],
     ['publisher', 'scoped-auto-publish'],
-  ] as const)('creates a new always-review Space while preserving the canonical %s package', async (role, approvalMode) => {
+  ] as const)('creates a new no-review Space while preserving the canonical %s package', async (role, approvalMode) => {
     const plan: ServerPlan = { ...createPlan, role };
 
     const result = await service.bootstrap(
@@ -260,7 +265,7 @@ describe('OnboardBootstrapService', () => {
     );
 
     expect(tx.space.create).toHaveBeenCalledWith({ data: expect.objectContaining({
-      approvalPolicy: 'always-review',
+      approvalPolicy: 'no-review',
     }) });
     expect(tx.agent.create).toHaveBeenCalledWith({ data: {
       ownerId: 'user-1', name: 'Codex', approvalMode,
@@ -324,6 +329,8 @@ describe('OnboardBootstrapService', () => {
     expect(prisma.onboardingDeviceSession.updateMany).toHaveBeenCalledWith({
       where: {
         id: context.sessionId,
+        status: 'authorized',
+        onboardingTokenHash: context.tokenHash,
         tokenConsumedAt: null,
         bootstrap: {
           is: {
@@ -441,7 +448,8 @@ describe('OnboardBootstrapService', () => {
     );
 
     expect(replay).toEqual(expected);
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.space.create).not.toHaveBeenCalled();
+    expect(tx.agent.create).not.toHaveBeenCalled();
     expect(installations.issueForBootstrap).not.toHaveBeenCalled();
   });
 
@@ -507,7 +515,8 @@ describe('OnboardBootstrapService', () => {
     await expect(service.bootstrap(
       context, key, plan, hashServerPlan(plan),
     )).rejects.toMatchObject({ businessCode: 'ONBOARDING_REPLAY_MISMATCH' });
-    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(tx.space.create).not.toHaveBeenCalled();
+    expect(tx.agent.create).not.toHaveBeenCalled();
   });
 
   it('lets a concurrent loser wait for and read the winner response', async () => {
@@ -543,12 +552,12 @@ describe('OnboardBootstrapService', () => {
     expect(installations.issueForBootstrap).toHaveBeenCalledTimes(1);
   });
 
-  it('marks a transaction failure retryable and does not issue or consume anything', async () => {
-    prisma.$transaction.mockRejectedValue(new Error('grant write failed'));
+  it('marks a resource transaction failure retryable and does not issue or consume anything', async () => {
+    tx.space.create.mockRejectedValueOnce(new Error('Space write failed'));
 
     await expect(service.bootstrap(
       context, 'bootstrap-key-01', createPlan, hashServerPlan(createPlan),
-    )).rejects.toThrow('grant write failed');
+    )).rejects.toThrow('Space write failed');
 
     expect(prisma.onboardingBootstrap.updateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: expect.objectContaining({ id: 'bootstrap-1', status: 'running' }),
@@ -559,28 +568,31 @@ describe('OnboardBootstrapService', () => {
     expect(prisma.onboardingDeviceSession.updateMany).not.toHaveBeenCalled();
   });
 
-  it('recovers resource IDs after installation failure without recreating database resources', async () => {
-    prisma.onboardingBootstrap.create.mockRejectedValue(p2002());
-    bootstrapRecord.status = 'failed';
-    bootstrapRecord.idempotencyKeyHash = idempotencyKeyHash('bootstrap-key-01');
-    bootstrapRecord.resourceIds = {
-      spaceId: 'space-1', agentId: 'agent-1',
-    };
-    prisma.space.findFirst.mockResolvedValue({
-      id: 'space-1', name: '研发知识库', deletedAt: null, approvalPolicy: 'always-review',
-    });
-    prisma.agent.findUnique.mockResolvedValue({
-      id: 'agent-1', name: 'Codex', ownerId: 'user-1', status: 'active', revokedAt: null,
-      approvalMode: 'always-review',
-    });
+  it.each(['always-review', 'no-review', 'scoped-auto-publish'])(
+    'recovers saved resources while preserving the existing %s Space policy', async (approvalPolicy) => {
+      prisma.onboardingBootstrap.create.mockRejectedValue(p2002());
+      bootstrapRecord.status = 'failed';
+      bootstrapRecord.idempotencyKeyHash = idempotencyKeyHash('bootstrap-key-01');
+      bootstrapRecord.resourceIds = {
+        spaceId: 'space-1', agentId: 'agent-1',
+      };
+      prisma.space.findFirst.mockResolvedValue({
+        id: 'space-1', name: '研发知识库', deletedAt: null, approvalPolicy,
+      });
+      prisma.agent.findUnique.mockResolvedValue({
+        id: 'agent-1', name: 'Codex', ownerId: 'user-1', status: 'active', revokedAt: null,
+        approvalMode: 'always-review',
+      });
 
-    await expect(service.bootstrap(
-      context, 'bootstrap-key-01', createPlan, hashServerPlan(createPlan),
-    )).resolves.toMatchObject({ installation: { code: 'AW-INSTALL-CODE' } });
+      await expect(service.bootstrap(
+        context, 'bootstrap-key-01', createPlan, hashServerPlan(createPlan),
+      )).resolves.toMatchObject({ installation: { code: 'AW-INSTALL-CODE' } });
 
-    expect(prisma.$transaction).not.toHaveBeenCalled();
-    expect(installations.issueForBootstrap).toHaveBeenCalledTimes(1);
-  });
+      expect(tx.space.create).not.toHaveBeenCalled();
+      expect(tx.agent.create).not.toHaveBeenCalled();
+      expect(installations.issueForBootstrap).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('rechecks current Space administration before recovering saved resources', async () => {
     prisma.onboardingBootstrap.create.mockRejectedValue(p2002());
@@ -606,6 +618,21 @@ describe('OnboardBootstrapService', () => {
         members: { some: { userId: 'user-1', role: { in: ['owner', 'admin'] } } },
       },
     });
+    expect(installations.issueForBootstrap).not.toHaveBeenCalled();
+  });
+
+  it('rejects recovery of a saved Space with an unknown approval policy', async () => {
+    prisma.onboardingBootstrap.create.mockRejectedValue(p2002());
+    bootstrapRecord.status = 'failed';
+    bootstrapRecord.idempotencyKeyHash = idempotencyKeyHash('bootstrap-key-01');
+    bootstrapRecord.resourceIds = { spaceId: 'space-1', agentId: 'agent-1' };
+    prisma.space.findFirst.mockResolvedValue({
+      id: 'space-1', name: '研发知识库', deletedAt: null, approvalPolicy: 'unknown-policy',
+    });
+
+    await expect(service.bootstrap(
+      context, 'bootstrap-key-01', createPlan, hashServerPlan(createPlan),
+    )).rejects.toMatchObject({ businessCode: 'RESOURCE_CONFLICT' });
     expect(installations.issueForBootstrap).not.toHaveBeenCalled();
   });
 
@@ -709,6 +736,8 @@ describe('OnboardBootstrapService', () => {
     expect(prisma.onboardingDeviceSession.updateMany).toHaveBeenCalledWith({
       where: {
         id: context.sessionId,
+        status: 'authorized',
+        onboardingTokenHash: context.tokenHash,
         tokenConsumedAt: null,
         bootstrap: { is: { executionId: claimData.executionId, generation: 1, status: 'completed' } },
       },
@@ -1031,6 +1060,9 @@ describe('OnboardBootstrapService multi-Agent account isolation', () => {
       agentGrant: { findUnique: jest.fn() },
     };
     const tx: any = {
+      $queryRaw: jest.fn(),
+      onboardingDeviceSession: { findFirst: jest.fn().mockResolvedValue({ id: context.sessionId }) },
+      apiKeyCredential: { count: jest.fn().mockResolvedValue(0) },
       space: {
         findFirst: jest.fn().mockResolvedValue({
           id: 'space-existing', name: '共享空间', approvalPolicy: 'always-review', deletedAt: null,
@@ -1085,6 +1117,7 @@ describe('OnboardBootstrapService multi-Agent account isolation', () => {
           code: `AW-CODE-${installationCount}`,
           expiresAt: '2030-01-01T00:10:00.000Z',
           instructions: 'install',
+          personalKeyRotation: 0,
         };
       }),
       revoke: jest.fn(),

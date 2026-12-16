@@ -14,9 +14,10 @@ describe('AgentService grant scope validation', () => {
     agent: { create: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), findMany: jest.fn(), update: jest.fn() },
     space: { findFirst: jest.fn() },
     user: { findFirst: jest.fn() },
+    apiKeyCredential: { count: jest.fn().mockResolvedValue(0) },
     agentCredential: {
       create: jest.fn(), findUnique: jest.fn(), findFirst: jest.fn(), upsert: jest.fn(),
-      updateMany: jest.fn(),
+      updateMany: jest.fn(), fields: { revokedAt: {} },
     },
     agentGrant: { findUnique: jest.fn(), findFirst: jest.fn(), upsert: jest.fn(), deleteMany: jest.fn() },
     agentAuditEvent: { create: jest.fn(), findMany: jest.fn() },
@@ -77,6 +78,43 @@ describe('AgentService grant scope validation', () => {
     expect(prisma.agent.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ where: { ownerId: 'owner-1', revokedAt: null } }));
   });
 
+  it('loads a safe owner identity for the Agent list', async () => {
+    prisma.agent.findMany.mockResolvedValue([{
+      id: 'agent-1', name: 'Writer', ownerId: 'owner-1', status: 'active',
+      owner: { id: 'owner-1', name: 'Alice', email: 'alice@example.test' },
+      grants: [],
+    }]);
+
+    const result: any[] = await service.list('owner-1');
+
+    expect(prisma.agent.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { ownerId: 'owner-1', revokedAt: null, status: { not: 'archived' } },
+      include: expect.objectContaining({
+        owner: { select: { id: true, name: true, email: true } },
+      }),
+    }));
+    expect(result[0].owner).toEqual({ id: 'owner-1', name: 'Alice', email: 'alice@example.test' });
+  });
+
+  it('loads a safe owner identity for Agent detail without widening access', async () => {
+    prisma.agent.findUnique.mockResolvedValue({
+      id: 'agent-1', name: 'Writer', ownerId: 'owner-1', status: 'active', revokedAt: null,
+      owner: { id: 'owner-1', name: null, email: 'alice@example.test' },
+      grants: [], credentials: [],
+    });
+
+    const result: any = await service.getOwned('owner-1', 'agent-1');
+
+    expect(prisma.agent.findUnique).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'agent-1' },
+      include: expect.objectContaining({
+        owner: { select: { id: true, name: true, email: true } },
+      }),
+    }));
+    expect(result.owner).toEqual({ id: 'owner-1', name: null, email: 'alice@example.test' });
+    await expect(service.getOwned('another-owner', 'agent-1')).rejects.toBeInstanceOf(ForbiddenException);
+  });
+
   it('replays one atomic Agent create for the same owner idempotency key', async () => {
     let persisted: any;
     prisma.agent.create.mockImplementation(async ({ data }: any) => {
@@ -127,11 +165,11 @@ describe('AgentService grant scope validation', () => {
 
     await expect(service.assertCanIssueConnection(
       'owner-1', 'agent-1', 'space-1', true,
-    )).resolves.toBeUndefined();
+    )).resolves.toBe(0);
 
     expect(prisma.space.findFirst).toHaveBeenCalledWith({
       where: { id: 'space-1', deletedAt: null, members: { some: { userId: 'owner-1', role: { in: ['owner', 'admin'] } } } },
-      select: { id: true },
+      select: { id: true, members: { where: { userId: 'owner-1' }, select: { role: true } } },
     });
   });
 
@@ -183,7 +221,7 @@ describe('AgentService grant scope validation', () => {
     const result = service.assertCanIssueConnection(
       'owner-1', 'agent-1', 'space-1', false, requestedRole,
     );
-    if (allowed) await expect(result).resolves.toBeUndefined();
+    if (allowed) await expect(result).resolves.toBe(0);
     else await expect(result).rejects.toBeInstanceOf(ForbiddenException);
   });
 
@@ -212,7 +250,7 @@ describe('AgentService grant scope validation', () => {
 
     expect(prisma.space.findFirst).toHaveBeenCalledWith({
       where: { id: 'space-deleted', deletedAt: null, members: { some: { userId: 'owner-1', role: { in: ['owner', 'admin'] } } } },
-      select: { id: true },
+      select: { id: true, members: { where: { userId: 'owner-1' }, select: { role: true } } },
     });
   });
 
@@ -377,7 +415,9 @@ describe('AgentService grant scope validation', () => {
         id: true,
         role: true,
         folderScopes: true,
-        space: { select: { deletedAt: true } },
+        space: { select: {
+          deletedAt: true, members: { where: { userId: 'owner-1' }, select: { role: true } },
+        } },
       },
     });
 
@@ -401,7 +441,7 @@ describe('AgentService grant scope validation', () => {
       id: 'grant-1',
       role: 'editor',
       folderScopes: [],
-      space: { deletedAt: null },
+      space: { deletedAt: null, members: [{ role: 'owner' }] },
     });
 
     await expect(service.assertConnectionReceipt({
@@ -418,7 +458,9 @@ describe('AgentService grant scope validation', () => {
         id: true,
         role: true,
         folderScopes: true,
-        space: { select: { deletedAt: true } },
+        space: { select: {
+          deletedAt: true, members: { where: { userId: 'owner-1' }, select: { role: true } },
+        } },
       },
     }));
   });

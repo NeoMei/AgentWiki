@@ -1,17 +1,20 @@
 import { sourceGenerationInvalidation } from '../core/page/source-generation';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Optional } from '@nestjs/common';
 import { createHash, randomUUID } from 'crypto';
 import { Prisma } from '@prisma/client';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import {
   CONTENT_TREE_HARD_LIMITS,
   canonicalBytes,
   contentHash,
   foldCase,
   normalizeMarkdown,
+  TREE_SYNC_V2_LIMITS,
   pathKey,
   validatePortableDirectoryPath,
   validatePortablePath,
 } from '@neomei/agentwiki-sync-protocol';
+import { BusinessException } from '../core/filters/business-error';
 import { PrismaService } from '../database/prisma.service';
 import { supersedePendingPagePublicationsLocked } from '../collaboration-workflows/page-publication-invalidation';
 import {
@@ -328,6 +331,7 @@ export class ContentTreeService {
     private readonly prisma: PrismaService,
     private readonly revisionWriter: SpaceRevisionWriterService,
     private readonly syncPaths: ReadableSyncPathService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async listChildren(input: ListChildrenInput): Promise<ContentTreeListResult> {
@@ -1374,6 +1378,7 @@ export class ContentTreeService {
           lastModifiedAt: changedAt,
         } });
       } else {
+        await this.quota?.assertCanCreatePages(input.spaceId, 1, input.actor.userId, lockedTx);
         const pageId = randomUUID();
         await lockedTx.page.create({ data: {
           id: pageId, knowledgeKey: change.page.pageId, title: change.page.title,
@@ -1414,8 +1419,8 @@ export class ContentTreeService {
     const revision = await lockedTx.spaceKnowledgeRevision.findUnique({ where: { id: advanced.syncRevisionId } });
     if (!revision) throw new ContentTreeError('CONTENT_TREE_CONFLICT', 'Published revision could not be read back');
     const folderCount = await lockedTx.syncRevisionFolderRow.count({ where: { revisionId: revision.id } });
-    if (revision.revisionBodyBytes > 2_097_152n) {
-      throw new ContentTreeError('FOLDER_MUTATION_LIMIT', 'Resulting v2 document tree exceeds 2 MiB');
+    if (revision.revisionBodyBytes > BigInt(TREE_SYNC_V2_LIMITS.maxDocumentTreeBytes)) {
+      throw new ContentTreeError('CONTENT_TREE_BODY_LIMIT', 'Resulting v2 document tree exceeds the body limit');
     }
     const publishedAt = new Date();
     await lockedTx.changeSet.update({
@@ -2035,6 +2040,9 @@ export class ContentTreeService {
         },
       });
       if (!page) throw new ContentTreeError('CONTENT_TREE_PAGE_NOT_FOUND', 'Page not found');
+      if (input.sameFolderOnly && page.folderId !== input.targetFolderId) {
+        throw new BusinessException('SPACE_ACCESS_DENIED', 'Space administrators may only reorder pages within the same folder');
+      }
       assertExpectedUpdatedAt(input.expectedUpdatedAt, page.updatedAt);
       const target = input.targetFolderId === null
         ? null

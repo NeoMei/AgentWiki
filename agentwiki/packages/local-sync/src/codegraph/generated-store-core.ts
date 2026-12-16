@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { lstat, mkdir, mkdtemp, open, rename, rm } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { defaultAgentWikiHome } from '../home.js';
 import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { z } from 'zod';
 import { OnboardingError } from '../onboarding/errors.js';
@@ -76,7 +76,7 @@ export class GeneratedKnowledgeStoreCore {
   /** Cleanup is post-commit; retain bounded local diagnostics without exposing them to callers. */
   private readonly cleanupDiagnostics: string[] = [];
   constructor(private readonly options: GeneratedKnowledgeStoreCoreOptions = {}) {
-    this.home = options.home ?? homedir(); this.agentwikiRoot = join(this.home, '.agentwiki'); this.workspaceRoot = join(this.agentwikiRoot, 'workspaces');
+    this.home = options.home ?? defaultAgentWikiHome(); this.agentwikiRoot = join(this.home, '.agentwiki'); this.workspaceRoot = join(this.agentwikiRoot, 'workspaces');
     this.maxBytes = options.maxGeneratedBytes ?? DEFAULT_LIMIT; this.maxDocumentBytes = options.maxDocumentBytes ?? this.maxBytes;
     if (!Number.isInteger(this.maxBytes) || !Number.isInteger(this.maxDocumentBytes) || this.maxBytes <= 0 || this.maxDocumentBytes <= 0) throw fail('generated output limits were invalid');
     const platform = options.platform ?? { name: process.platform, O_NOFOLLOW: constants.O_NOFOLLOW, O_DIRECTORY: constants.O_DIRECTORY };

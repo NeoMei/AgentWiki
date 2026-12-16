@@ -1,5 +1,6 @@
-import { BadRequestException, Body, Controller, Get, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Get, Optional, Param, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { Request } from 'express';
+import { Transform } from 'class-transformer';
 import { ArrayMaxSize, ArrayUnique, IsArray, IsIn, IsObject, IsOptional, IsString, Matches, MaxLength, MinLength, Validate, ValidationArguments, ValidatorConstraint, ValidatorConstraintInterface } from 'class-validator';
 import { CombinedAuthGuard } from '../core/auth/combined-auth.guard';
 import { HumanOnlyGuard } from '../core/auth/human-only.guard';
@@ -7,6 +8,9 @@ import { AssistSessionService } from './assist-session.service';
 import { AssistQueue } from './assist.queue';
 import { AgentTurnMode, AgentTurnRequest } from './assist-session.types';
 import { validDirectoryRequest } from './assist-directory.context';
+import { UniHubManagedKeyService } from '../billing/unihub-managed-key.service';
+
+const PreserveRawInput = () => Transform(({ obj, key }) => obj[key], { toClassOnly: true });
 
 @ValidatorConstraint({ name: 'directoryScope', async: false })
 class DirectoryScopeValidator implements ValidatorConstraintInterface {
@@ -19,14 +23,14 @@ class DirectoryScopeValidator implements ValidatorConstraintInterface {
 }
 
 export class CreateAgentSessionDto {
-  @IsString() @MinLength(1) @MaxLength(128) spaceId!: string;
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(120) title?: string;
+  @PreserveRawInput() @IsString() @MinLength(1) @MaxLength(128) spaceId!: string;
+  @PreserveRawInput() @IsOptional() @IsString() @MinLength(1) @MaxLength(120) title?: string;
 }
 export class AgentTurnDto implements AgentTurnRequest {
-  @IsString() @MinLength(1) @MaxLength(128) clientRequestId!: string;
-  @IsString() @MinLength(1) @MaxLength(10_000) intent!: string;
+  @PreserveRawInput() @IsString() @MinLength(1) @MaxLength(128) clientRequestId!: string;
+  @PreserveRawInput() @IsString() @MinLength(1) @MaxLength(10_000) intent!: string;
   @IsOptional() @IsIn(['auto', 'question', 'proposal']) mode?: AgentTurnMode;
-  @IsOptional() @IsString() @MinLength(1) @MaxLength(128) @Matches(/\S/) pageId?: string | null;
+  @PreserveRawInput() @IsOptional() @IsString() @MinLength(1) @MaxLength(128) @Matches(/\S/) pageId?: string | null;
   @Validate(DirectoryScopeValidator) directory?: AgentTurnRequest['directory'];
   @IsOptional() @IsObject() snapshot?: AgentTurnRequest['snapshot'];
   @IsOptional() @IsArray() @ArrayMaxSize(5) @ArrayUnique() @IsString({ each: true }) @MaxLength(128, { each: true }) referencePageIds?: string[];
@@ -37,7 +41,11 @@ export class AgentTurnDto implements AgentTurnRequest {
 @Controller('assist')
 @UseGuards(CombinedAuthGuard, HumanOnlyGuard)
 export class AssistSessionController {
-  constructor(private readonly sessions: AssistSessionService, private readonly queue: AssistQueue) {}
+  constructor(
+    private readonly sessions: AssistSessionService,
+    private readonly queue: AssistQueue,
+    @Optional() private readonly managedKeys?: UniHubManagedKeyService,
+  ) {}
   @Post('sessions')
   create(@Body() body: CreateAgentSessionDto, @Req() req: Request) { return this.sessions.create(body.spaceId, this.requester(req), body.title); }
   @Get('sessions')
@@ -46,7 +54,13 @@ export class AssistSessionController {
   get(@Param('id') id: string, @Req() req: Request) { return this.sessions.get(id, this.requester(req)); }
   @Post('sessions/:id/turns')
   async send(@Param('id') id: string, @Body() body: AgentTurnDto, @Req() req: Request) {
-    const turn = await this.sessions.send(id, this.requester(req), body);
+    const userId = this.requester(req);
+    const turn = await this.sessions.send(id, userId, body);
+    if (turn.status === 'queued') {
+      await this.managedKeys
+        ?.bindTaskBillingSession(turn.id, userId, (req.user as { unihubSid?: string })?.unihubSid)
+        ?.catch(() => undefined);
+    }
     this.queue.enqueue();
     return turn;
   }

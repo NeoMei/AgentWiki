@@ -1,6 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
-import { Zap, ArrowRight } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { useLanguage } from '../../context/LanguageContext';
 
 export const DocsSync: React.FC = () => {
@@ -9,69 +9,131 @@ export const DocsSync: React.FC = () => {
 
   const steps = [
     {
-      n: 1, tool: 'knowledge_prepare',
+      n: '01',
+      tool: 'knowledge_prepare',
       title: zh ? '扫描（prepare）' : 'Scan (prepare)',
-      desc: zh ? '在本地扫描源代码目录和文档文件，采集工件，组织成确定性的知识束（bundle）。识别新增、修改和删除的页面。全部在本地完成，零网络调用，不上传任何内容。' : 'Scan source directories and document files locally, collect artifacts, and organize them into a deterministic knowledge bundle. Identify added, modified, and deleted pages. Fully local with zero network calls; nothing is uploaded.',
-      points: zh ? ['扫描前先排除含凭据特征的敏感文件', '生成内容哈希用于变更检测', '与本地基线比对计算 added/modified/deleted'] : ['Sensitive files with credential-like patterns are excluded before scanning', 'Content hashes are generated for change detection', 'Compared against the local baseline to compute added/modified/deleted'],
+      desc: zh
+        ? '在本地扫描源代码目录和文档文件，采集工件并组织成确定性的知识束（bundle），识别新增、修改和删除的页面。全部在本地完成，零网络调用，不上传任何内容。'
+        : 'Scan source directories and document files locally, collect artifacts, and organize them into a deterministic knowledge bundle. Fully local with zero network calls; nothing is uploaded.',
+      points: zh
+        ? ['扫描前先排除含凭据特征的敏感文件', '生成内容哈希用于变更检测', '与本地基线比对计算 added / modified / deleted']
+        : [
+            'Sensitive files with credential-like patterns are excluded before scanning',
+            'Content hashes are generated for change detection',
+            'Compared against the local baseline to compute added / modified / deleted',
+          ],
     },
     {
-      n: 2, tool: 'knowledge_confirm_and_sync',
+      n: '02',
+      tool: 'knowledge_confirm_and_sync',
       title: zh ? '预览确认（confirm）' : 'Preview & Confirm',
-      desc: zh ? '向用户展示完整的变更预览：added / modified / deleted / uploadBytes 统计和变更清单。用户明确确认后才开始上传。预览与确认之间绑定哈希，任何变化都会被发现。' : 'Present the full change preview to the user: added / modified / deleted / uploadBytes stats and a change list. Upload begins only after explicit confirmation. The preview is hash-bound; any change between preview and confirm is detected.',
-      points: zh ? ['预览哈希防止确认前偷换内容', '必须有明确的 confirmed: true 才会执行', '未确认的预览有有效期，过期自动失效'] : ['Preview hash prevents bait-and-switch before confirmation', 'Requires explicit confirmed: true to proceed', 'Unconfirmed previews expire automatically'],
+      desc: zh
+        ? '向用户展示完整的变更预览：added / modified / deleted / uploadBytes 统计和变更清单。用户明确确认后才开始上传；预览与确认之间绑定哈希，防止中途变更。'
+        : 'Present the full change preview (added / modified / deleted / uploadBytes and item list). Upload begins only after explicit confirmation bound to the exact preview hash.',
+      points: zh
+        ? ['预览哈希绑定，确认前若内容变化则自动中止', '必须有当前对话明确的确认指令才会执行', '未确认的预览到期自动失效']
+        : [
+            'Preview hash prevents content drift before confirmation',
+            'Requires explicit confirmation in the current conversation to proceed',
+            'Unconfirmed previews expire automatically',
+          ],
     },
     {
-      n: 3, tool: 'knowledge_confirm_and_sync',
+      n: '03',
+      tool: 'knowledge_confirm_and_sync',
       title: zh ? '同步（sync）' : 'Sync',
-      desc: zh ? 'Push 前先 Pull 服务端最新 Revision，执行三方合并检测。如果服务端版本在预览后发生了变化，或检测到真正的冲突，同步被拒绝并要求用户重新 prepare。绝不静默覆盖。' : 'Pull the latest server Revision before pushing and perform a three-way merge check. If the server version changed after the preview, or a real conflict is detected, the sync is rejected and the user must re-prepare. Never silently overwrites.',
-      points: zh ? ['Push 前先 Pull，确保不基于过期版本', '真正的合并冲突必须人工解决', '成功后生成带来源 commit 和证据链的新版本'] : ['Pull before push to avoid working on a stale base', 'Real merge conflicts must be resolved by a human', 'Success produces a new version with source commit and evidence chain'],
+      desc: zh
+        ? '推送前先拉取服务端最新 Revision 执行三方合并检测。若服务端版本在预览后发生变化或存在真实冲突，同步会被拒绝并提示重新 prepare，绝不静默覆盖。'
+        : 'Pulls the latest server Revision before pushing to perform a three-way merge check. If the server changed or a conflict is detected, sync aborts cleanly instead of overwriting.',
+      points: zh
+        ? ['推送前先校验基线版本，防止基于过期内容覆盖', '真实合并冲突必须由人工确认处理', '同步成功后生成附带来源 commit 和证据链的新版本']
+        : [
+            'Checks server baseline before push to prevent stale overwrites',
+            'Real merge conflicts require human resolution',
+            'Produces a new version with source commit and evidence chain',
+          ],
     },
     {
-      n: 4, tool: 'knowledge_pull',
+      n: '04',
+      tool: 'knowledge_pull',
       title: zh ? '拉取（pull）' : 'Pull',
-      desc: zh ? '从服务端权威 Revision 刷新本地工作区，保持本地知识库与生产一致。支持多 Agent 协作场景下的增量更新——其他 Agent 发布的变更可以通过 pull 同步到本地。' : 'Refresh the local workspace from the authoritative server Revision, keeping the local knowledge base in sync with production. Supports incremental updates in multi-Agent scenarios—changes published by other Agents can be pulled locally.',
-      points: zh ? ['以服务端 Revision 为权威版本', '本地工作区向其对齐', '支持增量更新，不需要全量重新扫描'] : ['The server Revision is authoritative', 'The local workspace aligns to it', 'Supports incremental updates without a full rescan'],
+      desc: zh
+        ? '从服务端权威 Revision 刷新本地工作区，使本地基线与空间最新版本保持一致。其他成员或智能体发布的变更可通过 pull 增量同步到本地。'
+        : 'Refreshes the local workspace from the authoritative server Revision, keeping local baselines aligned with incremental updates published by teammates or other Agents.',
+      points: zh
+        ? ['始终以服务端 Revision 为权威版本', '本地工作区向服务端版本对齐', '支持增量刷新，无需全量重新扫描']
+        : [
+            'The server Revision is always authoritative',
+            'Local workspace baselines align to the server',
+            'Supports incremental refresh without a full rescan',
+          ],
     },
-  ];
+  ] as const;
 
   return (
-    <article className="prose prose-gray max-w-none">
-        <h1 className="text-3xl font-bold text-gray-900 mb-2">{zh ? '知识同步工作流' : 'Knowledge Sync Workflow'}</h1>
-        <p className="text-gray-500 mb-10">{zh ? '扫描、预览、同步、拉取的确定性流程与冲突处理机制' : 'The deterministic scan, preview, sync, pull flow and conflict handling'}</p>
+    <article className="min-w-0 max-w-3xl text-[#182635]">
+      <header className="border-b border-[#dbe3ed] pb-8">
+        <p className="font-mono text-xs font-semibold tracking-wide text-[#1b56e8]">
+          {zh ? 'DOCUMENTATION · 知识同步工作流' : 'DOCUMENTATION · KNOWLEDGE SYNC'}
+        </p>
+        <h1 className="mt-2.5 text-2xl font-semibold tracking-tight text-[#182635] sm:text-3xl">
+          {zh ? '知识同步工作流' : 'Knowledge Sync Workflow'}
+        </h1>
+        <p className="mt-3 text-[15px] leading-7 text-[#4a5a6b]">
+          {zh
+            ? '扫描、预览、同步、拉取的确定性流程与冲突处理机制。'
+            : 'The deterministic scan, preview, sync, and pull flow with conflict handling.'}
+        </p>
+      </header>
 
-        <p className="text-gray-600 leading-relaxed mb-8">
-          {zh ? '知识同步是 AgentWiki 连接本地代码与远程知识库的核心流程。它采用「先本地、后确认、再上传」的确定性设计，确保每一步都可预览、可回退、可审计，绝不静默覆盖他人或自己的工作。' : 'Knowledge sync is the core flow connecting local code to the remote knowledge base. It uses a "local first, confirm, then upload" deterministic design—every step is previewable, reversible, and auditable, never silently overwriting work.'}
+      <section className="pt-8 pb-10">
+        <p className="text-sm leading-7 text-[#4a5a6b] sm:text-[15px]">
+          {zh
+            ? '知识同步是 AgentWiki 连接本地代码仓库与远程知识空间的核心机制。整个流程采用「先本地扫描、再核对预览、经明确同意后上传」的确定性设计，每一步均可回退、可审计，不静默覆盖既有文档。'
+            : 'Knowledge sync connects local repositories with remote Spaces through a deterministic "scan locally, inspect preview, confirm before upload" pipeline. Every stage is reversible and auditable.'}
         </p>
 
-        <div className="space-y-6">
+        <ol className="mt-6 divide-y divide-[#dbe3ed] overflow-hidden rounded-2xl border border-[#dbe3ed] bg-white">
           {steps.map((s) => (
-            <section key={s.n} className="bg-white border border-gray-200 rounded-xl p-6 not-prose">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="w-9 h-9 rounded-lg bg-amber-100 flex items-center justify-center shrink-0"><Zap className="text-amber-600" size={18} /></div>
-                <div>
-                  <h2 className="text-lg font-bold text-gray-900">{s.title}</h2>
-                  <code className="text-xs text-gray-400 font-mono">{s.tool}</code>
+            <li key={s.n} className="p-5 sm:p-6">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <div className="flex items-baseline gap-2.5">
+                  <span className="font-mono text-xs font-semibold text-[#1b56e8]">{s.n}</span>
+                  <h2 className="text-base font-semibold text-[#182635]">{s.title}</h2>
                 </div>
+                <code className="rounded bg-[#eaf1ff] px-2 py-0.5 font-mono text-xs font-medium text-[#174cd6]">
+                  {s.tool}
+                </code>
               </div>
-              <p className="text-sm text-gray-600 leading-relaxed mb-4">{s.desc}</p>
-              <ul className="space-y-1.5">
-                {s.points.map((p, j) => (<li key={j} className="text-sm text-gray-600 flex items-start gap-2"><span className="text-amber-500 shrink-0 mt-0.5">&bull;</span><span>{p}</span></li>))}
+              <p className="mt-2.5 text-sm leading-6 text-[#4a5a6b]">{s.desc}</p>
+              <ul className="mt-3 space-y-1.5 text-xs leading-5 text-[#4a5a6b] sm:text-sm">
+                {s.points.map((p, j) => (
+                  <li key={j} className="flex items-start gap-2">
+                    <span className="text-[#1b56e8] select-none">•</span>
+                    <span>{p}</span>
+                  </li>
+                ))}
               </ul>
-            </section>
+            </li>
           ))}
-        </div>
+        </ol>
 
-        <div className="bg-blue-50 border border-blue-200 rounded-xl p-5 mt-8 mb-8">
-          <p className="text-sm text-blue-700 leading-relaxed">
-            <strong>{zh ? '设计原则：' : 'Design principle: '}</strong>
-            {zh ? '服务端 Revision 始终是权威版本。本地工作区必须向其对齐，而不是反过来。这保证了多 Agent、多用户协作时不会出现「谁覆盖了谁」的问题——冲突总是在同步前被发现并要求人工解决。' : 'The server Revision is always authoritative. The local workspace aligns to it, not the other way around. This prevents "who overwrote whom" in multi-Agent, multi-user collaboration—conflicts are always detected before sync and require human resolution.'}
-          </p>
-        </div>
+        <p className="mt-6 rounded-xl bg-[#ecf1f7] px-4 py-3.5 text-[13px] leading-6 text-[#3d4d5e]">
+          <strong className="font-semibold text-[#182635]">{zh ? '权威版本原则：' : 'Authoritative revision: '}</strong>
+          {zh
+            ? '服务端 Revision 始终是唯一权威版本，本地工作区向其对齐。多人或多智能体并行协作时，任何基线冲突都会在同步前被拦截并交由人工确认处理。'
+            : 'The server Revision is always authoritative. When multiple people or Agents collaborate concurrently, baseline conflicts are caught before sync and surfaced for human resolution.'}
+        </p>
+      </section>
 
-        <div className="flex justify-between items-center pt-8 border-t border-gray-200">
-          <Link to="/guide/docs/security" className="text-sm text-gray-500 hover:text-gray-700">&larr; {zh ? '安全模型' : 'Security'}</Link>
-          <Link to="/guide" className="text-sm text-blue-600 hover:underline font-medium flex items-center gap-1">{zh ? '使用指南' : 'Guide'} <ArrowRight size={14} /></Link>
-        </div>
+      <footer className="flex items-center justify-between border-t border-[#dbe3ed] pt-8 text-sm">
+        <Link to="/guide/docs/security" className="text-[#5a6978] hover:text-[#182635]">
+          &larr; {zh ? '安全模型' : 'Security'}
+        </Link>
+        <Link to="/guide" className="inline-flex items-center gap-1 font-medium text-[#174cd6] hover:text-[#123ba8]">
+          {zh ? '使用指南' : 'Guide'} <ArrowRight size={14} />
+        </Link>
+      </footer>
     </article>
   );
 };

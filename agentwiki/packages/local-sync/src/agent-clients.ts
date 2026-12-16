@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import type { SpawnSyncOptions } from 'node:child_process';
+import { resolveOpenCodeConfigDir, resolveOpenCodeConfigPath } from './home.js';
 
 export const AGENT_CLIENTS = ['codex', 'claude', 'opencode', 'workbuddy', 'generic'] as const;
 export type AgentClient = typeof AGENT_CLIENTS[number];
@@ -68,7 +69,7 @@ function assertExactVersion(version: string): void {
 }
 
 function opencodePath(home: string): string {
-  return join(home, '.config', 'opencode', 'opencode.json');
+  return resolveOpenCodeConfigPath(home);
 }
 
 async function readOpenCodeConfig(path: string): Promise<{ exists: boolean; config: JsonObject }> {
@@ -175,6 +176,12 @@ export async function installSkill(home: string, skillSource: string, client: Ag
   const contents = await readFile(skillSource);
   const destinations = [join(home, '.agents', 'skills', SKILL_NAME, 'SKILL.md')];
   if (client === 'claude') destinations.push(join(home, '.claude', 'skills', SKILL_NAME, 'SKILL.md'));
+  if (client === 'opencode') {
+    const configDir = resolveOpenCodeConfigDir(home);
+    if (resolve(configDir) !== resolve(join(home, '.config', 'opencode'))) {
+      destinations.push(join(configDir, 'skills', SKILL_NAME, 'SKILL.md'));
+    }
+  }
 
   await Promise.all(destinations.map(async (destination) => {
     const directory = dirname(destination);

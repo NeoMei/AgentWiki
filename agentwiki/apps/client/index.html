@@ -2,12 +2,26 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/brand/agentwiki-favicon-v2.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/brand/agentwiki-touch-v2.png" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>AgentWiki</title>
+    <title>天枢 · AgentWiki</title>
+    <meta name="description" content="天枢（AgentWiki），人与智能体共享知识的协作空间。AgentWiki: shared knowledge and context for people and agents." />
   </head>
   <body>
     <div id="root"></div>
+    <template id="sso-startup">
+      <main class="sso-progress">
+        <header><img src="/brand/agentwiki-knot-v2.png" width="32" height="32" alt="" /></header>
+        <div class="sso-placeholder" aria-hidden="true"><i></i><i></i><i></i></div>
+        <progress aria-label="AgentWiki"></progress>
+      </main>
+    </template>
+    <script>
+      if (location.hash.startsWith('#aw-sso=')) {
+        document.getElementById('root').append(document.getElementById('sso-startup').content);
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
