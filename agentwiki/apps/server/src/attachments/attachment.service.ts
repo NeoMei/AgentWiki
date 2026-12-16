@@ -1,6 +1,7 @@
 import { sourceGenerationInvalidation } from '../core/page/source-generation';
 import { extname, posix } from 'node:path';
 import { createHash } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
 import type { Readable } from 'node:stream';
 import { BadRequestException, Inject, Injectable, Logger, Optional } from '@nestjs/common';
 import { Prisma, SpaceAttachmentStatus, type SpaceAttachment } from '@prisma/client';
@@ -320,6 +321,75 @@ export class AttachmentService {
           principal,
           lease,
           reservation,
+        ),
+      );
+    } finally {
+      await this.storage.releaseTempReservation(reservation);
+    }
+  }
+
+  /**
+   * Internal upload path used by POST /api/pages/capture so authorized Agents
+   * and humans can attach a cover image (e.g. video thumbnail) in the same call.
+   */
+  async uploadCapturedImage(
+    spaceId: string,
+    input: { buffer: Buffer; filename: string; mimeType: string },
+    principal: Principal,
+  ): Promise<AttachmentSummary> {
+    await this.authorization.assertSpaceAccess(
+      principal,
+      spaceId,
+      [...WRITE_ROLES],
+      'pages:write',
+      { requireSpaceMembership: true },
+    );
+    const sizeBytes = BigInt(input.buffer.length);
+    if (sizeBytes <= 0n || sizeBytes > this.config.maxFileBytes) {
+      throw new BadRequestException(
+        `Cover image size must be between 1 and ${this.config.maxFileBytes.toString()} bytes`,
+      );
+    }
+    const reservation = await this.storage.createReservedTempPath(
+      sizeBytes,
+      this.config.minFreeBytes,
+    );
+    try {
+      await writeFile(reservation.path, input.buffer);
+      let prepared: PreparedAttachment;
+      try {
+        prepared = await validateUploadedImage({
+          fieldname: 'cover',
+          encoding: '7bit',
+          destination: '',
+          filename: input.filename.normalize('NFC').trim(),
+          buffer: input.buffer,
+          path: reservation.path,
+          originalname: input.filename.normalize('NFC').trim(),
+          mimetype: input.mimeType,
+          size: input.buffer.length,
+        } as Express.Multer.File, this.config);
+      } catch (error) {
+        if (error instanceof AttachmentValidationError) {
+          throw new BadRequestException(error.message);
+        }
+        throw error;
+      }
+      await this.quota?.assertCanUploadAttachment(spaceId, prepared.sizeBytes, principal.userId);
+      const normalized = normalizeAttachmentName(prepared.displayName);
+      const normalizedPrepared = {
+        ...prepared,
+        ...normalized,
+      };
+      return await this.storage.withContentLock(
+        prepared.contentHash,
+        async (lease) => this.uploadWithinContentLease(
+          spaceId,
+          normalizedPrepared,
+          principal,
+          lease,
+          reservation,
+          true,
         ),
       );
     } finally {
@@ -676,6 +746,7 @@ export class AttachmentService {
     principal: Principal,
     lease: AttachmentContentLease,
     reservation: AttachmentTempReservation,
+    allowAgent = false,
   ): Promise<AttachmentSummary> {
     let stored: StoredAttachment | undefined;
     try {
@@ -686,9 +757,24 @@ export class AttachmentService {
         lease,
       );
       const attachment = await this.prisma.$transaction(async (tx) => {
-        await this.authorization.lockLiveHumanPrincipal(tx, principal);
+        if (!allowAgent) {
+          await this.authorization.lockLiveHumanPrincipal(tx, principal);
+        }
         await this.revisionWriter.lockSpace(tx, spaceId);
-        const live = await this.assertWritableHuman(tx, principal, spaceId, SPACE_ATTACHMENT_UPLOAD_ROLES);
+        let uploadedByUserId: string;
+        if (allowAgent && principal.agentId) {
+          await this.authorization.assertSpaceAccess(
+            principal,
+            spaceId,
+            [...WRITE_ROLES],
+            'pages:write',
+            { requireSpaceMembership: true },
+          );
+          uploadedByUserId = principal.userId;
+        } else {
+          const live = await this.assertWritableHuman(tx, principal, spaceId, SPACE_ATTACHMENT_UPLOAD_ROLES);
+          uploadedByUserId = live.userId;
+        }
 
         const identical = await tx.spaceAttachment.findFirst({
           where: {
@@ -757,7 +843,7 @@ export class AttachmentService {
             sizeBytes: prepared.sizeBytes,
             width: prepared.width,
             height: prepared.height,
-            uploadedByUserId: live.userId,
+            uploadedByUserId,
             status: SpaceAttachmentStatus.active,
           },
         });

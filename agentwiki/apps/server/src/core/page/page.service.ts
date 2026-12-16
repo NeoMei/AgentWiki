@@ -757,21 +757,23 @@ export class PageService {
     spaceId: string,
     folderId: string | null,
     baseTitle: string,
-  ): Promise<{ expectedTreeRevision: string; title: string }> {
+  ): Promise<{ expectedTreeRevision: string; title: string; folderDepth: number }> {
     const space = await this.prisma.space.findFirst({
       where: { id: spaceId, deletedAt: null },
       select: { id: true, contentTreeRevision: true },
     });
     if (!space) throw new NotFoundException('Space not found');
 
+    let folderDepth = 1;
     if (folderId) {
       const folder = await this.prisma.folder.findFirst({
         where: { id: folderId, spaceId, deletedAt: null },
-        select: { id: true },
+        select: { id: true, path: true },
       });
       if (!folder) {
         throw new ContentTreeError('FOLDER_NOT_FOUND', 'Folder not found');
       }
+      folderDepth = Math.max(1, (folder.path ?? 'pages').split('/').filter(Boolean).length);
     }
 
     const siblings = await this.prisma.page.findMany({
@@ -782,6 +784,7 @@ export class PageService {
     return {
       expectedTreeRevision: space.contentTreeRevision.toString(),
       title: disambiguateCaptureTitle(baseTitle, siblings.map((item) => item.title)),
+      folderDepth,
     };
   }
 

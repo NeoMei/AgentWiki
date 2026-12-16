@@ -405,4 +405,52 @@ describe('PageController.capture', () => {
     expect(review.propose).not.toHaveBeenCalled();
     expect(pageService.create).not.toHaveBeenCalled();
   });
+
+  it('uploads optional coverImageBase64 as a Space attachment and embeds its canonical path', async () => {
+    const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+    const pageService = {
+      prepareCaptureContext: jest.fn().mockResolvedValue({
+        expectedTreeRevision: '10',
+        title: 'Vidu S3',
+        folderDepth: 1,
+      }),
+      create: jest.fn(),
+    } as any;
+    const authorization = { assertSpaceAccess: jest.fn().mockResolvedValue({ role: 'editor' }) } as any;
+    const review = {
+      propose: jest.fn().mockResolvedValue({ id: 'cs-cover', status: 'published', autoPublished: true }),
+    } as any;
+    const attachments = {
+      uploadCapturedImage: jest.fn().mockResolvedValue({
+        id: 'att-1',
+        canonicalPath: 'assets/cover-vidu-s3.jpg',
+      }),
+    } as any;
+    const controller = new PageController(pageService, authorization, review, attachments);
+    const principal = { agentId: 'agent-1', userId: 'user-1', platformRole: 'user' as const };
+
+    const result = await controller.capture({
+      spaceId: 'space-video',
+      title: 'Vidu S3',
+      author: '每日AI',
+      source: 'wechat-channels-yuanbao',
+      sourceUrl: 'https://weixin.qq.com/sph/AxM1RmdcUm',
+      coverImageBase64: jpegBase64,
+      coverImageFilename: 'cover-vidu-s3.jpg',
+      content: '视频核心内容总结。',
+    }, { user: principal } as any);
+
+    expect(attachments.uploadCapturedImage).toHaveBeenCalledWith(
+      'space-video',
+      expect.objectContaining({ mimeType: 'image/jpeg', filename: 'cover-vidu-s3.jpg' }),
+      principal,
+    );
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('![视频封面](../assets/cover-vidu-s3.jpg)');
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('https://weixin.qq.com/sph/AxM1RmdcUm');
+    expect(result).toMatchObject({
+      id: 'cs-cover',
+      capturedTitle: 'Vidu S3',
+      coverPath: 'assets/cover-vidu-s3.jpg',
+    });
+  });
 });

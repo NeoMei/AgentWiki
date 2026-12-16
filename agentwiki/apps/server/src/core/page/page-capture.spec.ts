@@ -1,6 +1,7 @@
 import { NotFoundException } from '@nestjs/common';
 import { PageService } from './page.service';
 import {
+  decodeCaptureCoverImage,
   disambiguateCaptureTitle,
   extractCaptureTitle,
   formatCapturedMarkdown,
@@ -106,7 +107,10 @@ describe('formatCapturedMarkdown', () => {
   it('prepends Obsidian-compatible YAML frontmatter with normalized deduplicated tags', () => {
     const output = formatCapturedMarkdown('核心结论：一定要降低摩擦。', {
       source: 'wechat-channels-yuanbao',
-      sourceUrl: 'https://channels.weixin.qq.com/abc',
+      author: '每日AI',
+      sourceUrl: 'https://weixin.qq.com/sph/AxM1RmdcUm',
+      coverCanonicalPath: 'assets/cover-vidu-s3.jpg',
+      folderDepth: 1,
       tags: ['#视频号', '元宝', '视频号', '  #AI笔记  '],
       capturedAt: fixedNow,
     });
@@ -115,12 +119,19 @@ describe('formatCapturedMarkdown', () => {
       '---',
       'captured_at: "2026-12-16T13:50:00.000Z"',
       'source: "wechat-channels-yuanbao"',
-      'source_url: "https://channels.weixin.qq.com/abc"',
+      'author: "每日AI"',
+      'source_url: "https://weixin.qq.com/sph/AxM1RmdcUm"',
+      'cover: "assets/cover-vidu-s3.jpg"',
       'tags:',
       '  - "视频号"',
       '  - "元宝"',
       '  - "AI笔记"',
       '---',
+      '',
+      '![视频封面](../assets/cover-vidu-s3.jpg)',
+      '',
+      '> **视频号作者**：每日AI',
+      '> **原视频链接**：[打开原视频](https://weixin.qq.com/sph/AxM1RmdcUm)',
       '',
       '核心结论：一定要降低摩擦。',
     ].join('\n'));
@@ -154,7 +165,7 @@ describe('PageService.prepareCaptureContext', () => {
   it('resolves latest contentTreeRevision and disambiguates sibling titles', async () => {
     const prisma = {
       space: { findFirst: jest.fn().mockResolvedValue({ id: 'space-1', contentTreeRevision: 42n }) },
-      folder: { findFirst: jest.fn().mockResolvedValue({ id: 'folder-1' }) },
+      folder: { findFirst: jest.fn().mockResolvedValue({ id: 'folder-1', path: 'pages/视频号' }) },
       page: { findMany: jest.fn().mockResolvedValue([{ title: '视频号分析' }]) },
     };
     const service = createService(prisma);
@@ -164,6 +175,7 @@ describe('PageService.prepareCaptureContext', () => {
     ).resolves.toEqual({
       expectedTreeRevision: '42',
       title: '视频号分析 (2)',
+      folderDepth: 2,
     });
   });
 
@@ -188,5 +200,24 @@ describe('PageService.prepareCaptureContext', () => {
     await expect(
       service.prepareCaptureContext('space-1', 'missing-folder', '标题'),
     ).rejects.toMatchObject({ businessCode: 'FOLDER_NOT_FOUND' });
+  });
+});
+
+describe('decodeCaptureCoverImage', () => {
+  it('decodes raw JPEG base64 and infers mimeType and safe filename', () => {
+    const jpegBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const decoded = decodeCaptureCoverImage(jpegBytes.toString('base64'), {
+      title: 'Vidu S3：测试',
+    });
+    expect(decoded.mimeType).toBe('image/jpeg');
+    expect(decoded.buffer.equals(jpegBytes)).toBe(true);
+    expect(decoded.filename).toMatch(/^cover-.*\.jpg$/);
+  });
+
+  it('accepts data URI prefix and rejects invalid base64', () => {
+    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const decoded = decodeCaptureCoverImage(`data:image/png;base64,${pngBytes.toString('base64')}`);
+    expect(decoded.mimeType).toBe('image/png');
+    expect(() => decodeCaptureCoverImage('not valid base64!!!')).toThrow();
   });
 });

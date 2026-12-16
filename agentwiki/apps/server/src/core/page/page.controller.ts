@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, Logger, Req, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, Logger, Req, ForbiddenException, Optional } from '@nestjs/common';
 import { Request } from 'express';
 import { exceedsPageContentLimit } from '@agentwiki/shared';
 import { PageService } from './page.service';
@@ -13,9 +13,10 @@ import {
 import { CombinedAuthGuard } from '../auth/combined-auth.guard';
 import { AuthorizationService, SPACE_ATTACHMENT_UPLOAD_ROLES } from '../authorization/authorization.service';
 import { ReviewService } from '../../review/review.service';
+import { AttachmentService } from '../../attachments/attachment.service';
 import { parseLimit, parseOffset } from '../utils/pagination';
 import { BusinessException } from '../filters/business-error';
-import { extractCaptureTitle, formatCapturedMarkdown } from './page-capture';
+import { decodeCaptureCoverImage, extractCaptureTitle, formatCapturedMarkdown } from './page-capture';
 
 const MAX_CAPTURE_RETRY_ATTEMPTS = 3;
 
@@ -35,6 +36,7 @@ export class PageController {
     private readonly pageService: PageService,
     private readonly authorization: AuthorizationService,
     private readonly review: ReviewService,
+    @Optional() private readonly attachments?: AttachmentService,
   ) {}
 
   @Post()
@@ -85,21 +87,47 @@ export class PageController {
       explicitTitle: dto.title,
       source: dto.source,
     });
-    const formattedContent = formatCapturedMarkdown(dto.content, {
-      source: dto.source,
-      sourceUrl: dto.sourceUrl,
-      tags: dto.tags,
-    });
-    if (exceedsPageContentLimit(formattedContent)) {
-      throw new BadRequestException('content must not exceed 10 MiB in UTF-8');
+
+    let coverCanonicalPath: string | undefined;
+    if (dto.coverImageBase64) {
+      if (!this.attachments) {
+        throw new BadRequestException('Cover image upload service is unavailable');
+      }
+      let decoded;
+      try {
+        decoded = decodeCaptureCoverImage(dto.coverImageBase64, {
+          mimeType: dto.coverImageMimeType,
+          filename: dto.coverImageFilename,
+          title: baseTitle,
+        });
+      } catch (error) {
+        throw new BadRequestException(
+          error instanceof Error ? error.message : 'Invalid coverImageBase64 payload',
+        );
+      }
+      const uploaded = await this.attachments.uploadCapturedImage(dto.spaceId, decoded, user);
+      if (uploaded.canonicalPath) {
+        coverCanonicalPath = uploaded.canonicalPath;
+      }
     }
 
     for (let attempt = 1; attempt <= MAX_CAPTURE_RETRY_ATTEMPTS; attempt++) {
-      const { expectedTreeRevision, title } = await this.pageService.prepareCaptureContext(
+      const { expectedTreeRevision, title, folderDepth } = await this.pageService.prepareCaptureContext(
         dto.spaceId,
         folderId,
         baseTitle,
       );
+      const formattedContent = formatCapturedMarkdown(dto.content, {
+        source: dto.source,
+        author: dto.author,
+        sourceUrl: dto.sourceUrl,
+        coverCanonicalPath,
+        folderDepth,
+        tags: dto.tags,
+      });
+      if (exceedsPageContentLimit(formattedContent)) {
+        throw new BadRequestException('content must not exceed 10 MiB in UTF-8');
+      }
       try {
         if (user.agentId) {
           const result = await this.review.propose(user, dto.spaceId, `Captured page: ${title}`, {
@@ -112,7 +140,11 @@ export class PageController {
               format: 'markdown',
             },
           });
-          return { ...result, capturedTitle: title };
+          return {
+            ...result,
+            capturedTitle: title,
+            ...(coverCanonicalPath ? { coverPath: coverCanonicalPath } : {}),
+          };
         }
         this.logger.log('Capturing page: ' + title + ' by user ' + user.userId);
         const result = await this.pageService.create(
@@ -126,7 +158,11 @@ export class PageController {
           },
           user,
         );
-        return { ...result, capturedTitle: title };
+        return {
+          ...result,
+          capturedTitle: title,
+          ...(coverCanonicalPath ? { coverPath: coverCanonicalPath } : {}),
+        };
       } catch (error) {
         if (attempt < MAX_CAPTURE_RETRY_ATTEMPTS && isRetryableCaptureConflict(error)) {
           continue;

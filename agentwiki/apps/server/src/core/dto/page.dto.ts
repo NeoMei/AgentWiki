@@ -131,8 +131,27 @@ export class CapturePageDto {
 
   @IsOptional()
   @IsString()
+  @MaxLength(100)
+  author?: string;
+
+  @IsOptional()
+  @IsString()
   @MaxLength(2000)
   sourceUrl?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(14_000_000)
+  coverImageBase64?: string;
+
+  @IsOptional()
+  @IsIn(['image/jpeg', 'image/png', 'image/webp'])
+  coverImageMimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(120)
+  coverImageFilename?: string;
 
   @IsOptional()
   @IsArray()

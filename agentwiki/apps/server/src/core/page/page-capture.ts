@@ -215,11 +215,101 @@ function normalizeTags(tags?: string[]): string[] {
   return result;
 }
 
+const MIME_TO_EXTENSION: Record<string, string> = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+};
+
+export interface DecodedCoverImage {
+  buffer: Buffer;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  filename: string;
+}
+
+function inferImageMimeFromBytes(buffer: Buffer): 'image/jpeg' | 'image/png' | 'image/webp' | null {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) {
+    return 'image/jpeg';
+  }
+  if (
+    buffer.length >= 8
+    && buffer[0] === 0x89
+    && buffer[1] === 0x50
+    && buffer[2] === 0x4e
+    && buffer[3] === 0x47
+  ) {
+    return 'image/png';
+  }
+  if (
+    buffer.length >= 12
+    && buffer.subarray(0, 4).toString('ascii') === 'RIFF'
+    && buffer.subarray(8, 12).toString('ascii') === 'WEBP'
+  ) {
+    return 'image/webp';
+  }
+  return null;
+}
+
+function safeCoverFilename(title: string, mimeType: string, explicitFilename?: string): string {
+  const ext = MIME_TO_EXTENSION[mimeType] ?? '.jpg';
+  const raw = explicitFilename ? sanitizeSingleLine(explicitFilename) : '';
+  if (raw) {
+    const cleaned = raw.replace(/[<>:"/\\|?*]+/gu, '-').replace(/^\.+|[ .]+$/gu, '');
+    if (cleaned) {
+      return /\.(?:jpe?g|png|webp)$/iu.test(cleaned) ? cleaned : `${cleaned}${ext}`;
+    }
+  }
+  const stem = sanitizeSingleLine(title)
+    .replace(/[<>:"/\\|?*\s]+/gu, '-')
+    .replace(/-+/gu, '-')
+    .replace(/^-+|-+$/gu, '')
+    .slice(0, 48);
+  return `cover-${stem || 'video'}${ext}`;
+}
+
+export function decodeCaptureCoverImage(
+  rawBase64: string,
+  options?: {
+    mimeType?: 'image/jpeg' | 'image/png' | 'image/webp';
+    filename?: string;
+    title?: string;
+  },
+): DecodedCoverImage {
+  let payload = rawBase64.trim();
+  let declaredMime = options?.mimeType;
+  const dataUriMatch = payload.match(/^data:(image\/(?:jpeg|png|webp));base64,([\s\S]+)$/iu);
+  if (dataUriMatch) {
+    declaredMime = declaredMime ?? (dataUriMatch[1].toLowerCase() as 'image/jpeg' | 'image/png' | 'image/webp');
+    payload = dataUriMatch[2];
+  }
+  const compact = payload.replace(/\s+/gu, '');
+  if (!compact || !/^[A-Za-z0-9+/]*={0,2}$/u.test(compact)) {
+    throw new Error('coverImageBase64 must be valid base64');
+  }
+  const buffer = Buffer.from(compact, 'base64');
+  if (buffer.length === 0) {
+    throw new Error('coverImageBase64 decoded to empty buffer');
+  }
+  const detectedMime = inferImageMimeFromBytes(buffer);
+  const mimeType = declaredMime ?? detectedMime;
+  if (!mimeType) {
+    throw new Error('Unsupported cover image format; use JPEG, PNG, or WebP');
+  }
+  return {
+    buffer,
+    mimeType,
+    filename: safeCoverFilename(options?.title ?? 'capture', mimeType, options?.filename),
+  };
+}
+
 export function formatCapturedMarkdown(
   content: string,
   options?: {
     source?: string;
+    author?: string;
     sourceUrl?: string;
+    coverCanonicalPath?: string;
+    folderDepth?: number;
     tags?: string[];
     capturedAt?: Date;
   },
@@ -232,15 +322,23 @@ export function formatCapturedMarkdown(
 
   const capturedAt = (options?.capturedAt ?? new Date()).toISOString();
   const source = options?.source ? sanitizeSingleLine(options.source) : '';
+  const author = options?.author ? sanitizeSingleLine(options.author) : '';
   const sourceUrl = options?.sourceUrl ? sanitizeSingleLine(options.sourceUrl) : '';
+  const coverCanonicalPath = options?.coverCanonicalPath ? sanitizeSingleLine(options.coverCanonicalPath) : '';
   const tags = normalizeTags(options?.tags);
 
   const lines: string[] = ['---', `captured_at: ${yamlQuotedString(capturedAt)}`];
   if (source) {
     lines.push(`source: ${yamlQuotedString(source)}`);
   }
+  if (author) {
+    lines.push(`author: ${yamlQuotedString(author)}`);
+  }
   if (sourceUrl) {
     lines.push(`source_url: ${yamlQuotedString(sourceUrl)}`);
+  }
+  if (coverCanonicalPath) {
+    lines.push(`cover: ${yamlQuotedString(coverCanonicalPath)}`);
   }
   if (tags.length > 0) {
     lines.push('tags:');
@@ -250,5 +348,28 @@ export function formatCapturedMarkdown(
   }
   lines.push('---', '');
 
-  return `${lines.join('\n')}\n${normalized.trimStart()}`;
+  const bodyBlocks: string[] = [];
+  if (coverCanonicalPath) {
+    const depth = Math.max(1, options?.folderDepth ?? 1);
+    const prefix = '../'.repeat(depth);
+    const encodedTarget = coverCanonicalPath
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    bodyBlocks.push(`![视频封面](${prefix}${encodedTarget})`);
+  }
+
+  const metaLines: string[] = [];
+  if (author) {
+    metaLines.push(`> **视频号作者**：${author}`);
+  }
+  if (sourceUrl) {
+    metaLines.push(`> **原视频链接**：[打开原视频](${sourceUrl})`);
+  }
+  if (metaLines.length > 0) {
+    bodyBlocks.push(metaLines.join('\n'));
+  }
+
+  bodyBlocks.push(normalized.trimStart());
+  return `${lines.join('\n')}\n${bodyBlocks.join('\n\n')}`;
 }
