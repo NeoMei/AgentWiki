@@ -1,6 +1,6 @@
 import { NativeSelect } from '../../components/NativeSelect';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowUp, Bot, ChevronDown, FileText, Folder, History, MessageSquare, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, Bot, ChevronDown, Eraser, FileText, Folder, History, MessageSquare, Plus, Square, X } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useLanguage } from '../../context/LanguageContext';
@@ -14,6 +14,7 @@ import { AgentContextSettings } from './AgentContextSettings';
 import { agentDirectoryMessages } from './agentDirectoryMessages';
 import { AgentReferencePicker } from './AgentReferencePicker';
 import { bindCandidate, candidateFromTurn } from './agentSessionCandidate';
+import { dispatchOpenBillingModal } from '../billing/BillingContext';
 import { useAgentSession } from './useAgentSession';
 import type { AgentSessionPanelProps, AgentTurn } from './agentSessionTypes';
 
@@ -75,17 +76,48 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
   const tabsRef = useRef<HTMLDivElement>(null);
   const newSessionRef = useRef<HTMLButtonElement>(null);
   const closeFocusRef = useRef<string | null | undefined>(undefined);
+  const clearContextButtonRef = useRef<HTMLButtonElement>(null);
+  const clearFocusRef = useRef<{ scope: string; selected: string | null; source: HTMLButtonElement | null; cancelled: boolean } | null>(null);
   const [referenceOpenRequest, setReferenceOpenRequest] = useState(0);
   const conversationPanelId = useId();
   const [localError, setLocalError] = useState<string | null>(null);
   const scope = `${userId}\u0000${spaceId}\u0000${pageId ?? directoryKey}`;
+  useLayoutEffect(() => {
+    const request = clearFocusRef.current;
+    if (!request || session.creating) return;
+    clearFocusRef.current = null;
+    if (request.scope === scope && session.selected !== request.selected && !session.loading && visible && !request.cancelled
+      && request.source && (document.activeElement === request.source || document.activeElement === document.body)) composerRef.current?.focus();
+  }, [scope, session.creating, session.loading, session.selected, visible]);
   const mountRef = useRef({ scope, token: {} });
   if (mountRef.current.scope !== scope) mountRef.current = { scope, token: {} };
   const mount = mountRef.current.token;
   const callbacks = useRef({ onNotesEvent, onRequestHandled, onDocumentWritten }); callbacks.current = { onNotesEvent, onRequestHandled, onDocumentWritten };
   const emitted = useRef(new Map<string, string>());
-  useEffect(() => { setLocalError(null); emitted.current.clear(); }, [scope]);
+  // Validation errors belong to the current conversation. Switching tabs must not
+  // make a stale source/version error appear beside another conversation.
+  useEffect(() => { setLocalError(null); }, [scope, session.selected]);
+  useEffect(() => { emitted.current.clear(); }, [scope]);
   useEffect(() => { composingRef.current = false; }, [scope, session.selected]);
+  useEffect(() => {
+    // Chromium moves focus to body when a button becomes disabled. A later user
+    // interaction cancels the pending return to the composer.
+    const cancelPendingFocus = (event: Event) => {
+      const request = clearFocusRef.current, target = event.target;
+      if (!request || request.cancelled || request.source && target instanceof Node && request.source.contains(target)) return;
+      request.cancelled = true;
+    };
+    document.addEventListener('pointerdown', cancelPendingFocus, true);
+    document.addEventListener('keydown', cancelPendingFocus, true);
+    document.addEventListener('focusin', cancelPendingFocus, true);
+    window.addEventListener('blur', cancelPendingFocus);
+    return () => {
+      document.removeEventListener('pointerdown', cancelPendingFocus, true);
+      document.removeEventListener('keydown', cancelPendingFocus, true);
+      document.removeEventListener('focusin', cancelPendingFocus, true);
+      window.removeEventListener('blur', cancelPendingFocus);
+    };
+  }, []);
   useEffect(() => {
     const dismiss = (event: PointerEvent) => {
       for (const details of [historyRef.current]) {
@@ -127,7 +159,8 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
   }, [scope, session.loading, visible, autoFocus, focusRequest]);
   useEffect(() => {
     if (!pageId || session.loading || !assistRequest || [...store.drafts.values()].some((composer) => composer.staged?.request.id === assistRequest.id)
-      || [...store.receipts.values()].some((receipt) => receipt.credential.request.id === assistRequest.id)) return;
+      || [...store.receipts.values()].some((receipt) => receipt.credential.request.id === assistRequest.id)
+      || store.clearedRequestIds.has(assistRequest.id)) return;
     session.updateDraft({ intent: assistRequest.intent, targetKind: assistRequest.assistTarget?.kind ?? 'document', staged: { pageId, request: assistRequest } });
   }, [assistRequest?.id, session.loading, session.selected, scope]);
   const savedDocument = (turn?: AgentTurn): AssistNotesEvent['savedDocument'] => {
@@ -265,6 +298,25 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
     network: zh ? '请求失败，输入已保留。请重试。' : 'Request failed. Your message is preserved. Please retry.',
   };
   const statuses = zh ? { queued: '排队中', running: '执行中', done: '已完成', failed: '失败', cancelled: '已停止' } : { queued: 'Queued', running: 'Running', done: 'Done', failed: 'Failed', cancelled: 'Stopped' };
+  const failureMessage = (turn: AgentTurn) => {
+    const messages: Record<string, string> = zh ? {
+      timeout: '执行超时，本轮未保存任何文档修改。可缩小处理范围后重试。',
+      invalid_output: '模型返回的格式不符合要求，本轮未保存任何文档修改。请重试；若持续出现，请联系管理员。',
+      service_unavailable: 'Agent 服务暂不可用，本轮未保存任何文档修改。请联系管理员检查服务配置。',
+      rate_limited: '模型服务繁忙或请求受限，本轮未保存任何文档修改。请稍后重试。',
+      output_limit: '生成内容超过输出上限，本轮未保存任何文档修改。请缩小修改范围或分章节处理。',
+      insufficient_credits: '当前账户 AI 积分余额不足或尚未分配企业席位，本轮未保存任何文档修改。请充值或购买积分包后重试。',
+    } : {
+      timeout: 'Assistant execution timed out. No document changes were saved. Retry with a smaller scope.',
+      invalid_output: 'The model response format was invalid. No document changes were saved. Retry, or contact an administrator if this persists.',
+      service_unavailable: 'The Agent service is unavailable. No document changes were saved. Ask an administrator to check the service configuration.',
+      rate_limited: 'The model service is busy or rate limited. No document changes were saved. Please retry later.',
+      output_limit: 'The response exceeded the output limit. No document changes were saved. Reduce the edit scope or work one section at a time.',
+      insufficient_credits: 'Insufficient AI credits or missing enterprise seat entitlement. No document changes were saved. Top up or purchase a plan to continue.',
+    };
+    return turn.failureCode && Object.prototype.hasOwnProperty.call(messages, turn.failureCode) ? messages[turn.failureCode]
+      : zh ? '本轮执行失败。可检查上下文后重试，或新建会话。' : 'This turn failed. Check the context and retry, or start a new conversation.';
+  };
   const regenerate = (turn: AgentTurn) => {
     if (!pageId) return;
     const originalTarget = turn.pageSnapshot?.assistTarget;
@@ -280,6 +332,11 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
   };
   const runningTurn = session.detail?.turns.find((turn) => turn.status === 'queued' || turn.status === 'running');
   const tabsDisabled = session.sending || session.loadingSessions || session.creating;
+  const clearContextDisabled = tabsDisabled || session.loading || session.running || session.cancelling || !userId
+    || !(session.detail?.turns.length || draft.intent || draft.references.length || draft.staged || draft.targetKind !== 'document' || session.error);
+  const clearContextTitle = session.running || session.cancelling
+    ? (zh ? '请先停止当前任务，再清空上下文' : 'Stop the current task before clearing context')
+    : (zh ? '清空对话上下文，历史会话仍可查看' : 'Clear conversation context; previous conversations remain in history');
   const visibleSessions = (session.openSessionIds ?? []).map((id) => session.sessions.find((item) => item.id === id)
     ?? { id, title: zh ? '不可访问的会话' : 'Unavailable conversation' });
   const selectedSession = visibleSessions.find((item) => item.id === session.selected);
@@ -297,6 +354,17 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
     if (!session.close(id)) closeFocusRef.current = undefined;
   };
   const returnComposerFocus = () => { if (visible) composerRef.current?.focus(); };
+  const clearContext = () => {
+    if (clearContextDisabled) return;
+    const clearedRequestId = session.selected ? null : draft.staged?.request.id;
+    clearFocusRef.current = { scope, selected: session.selected, source: clearContextButtonRef.current, cancelled: false };
+    setLocalError(null);
+    referenceTrigger.current = null;
+    if (historyRef.current) historyRef.current.open = false;
+    void session.newSession({ replaceCurrent: true }).then((id) => {
+      if (id && clearedRequestId && mountRef.current.token === mount) callbacks.current.onRequestHandled?.(clearedRequestId);
+    });
+  };
   return <aside aria-label="Agent" data-testid="agent-session-panel" className="agent-session-panel flex min-h-0 min-w-0 flex-1 flex-col bg-white text-sm">
     <header className="agent-conversation-header">
       <div ref={tabsRef} role="tablist" aria-label={zh ? '会话' : 'Conversations'} className="agent-conversation-tabs" onKeyDown={(event) => {
@@ -321,6 +389,7 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
         {!visibleSessions.length ? <span className="agent-conversation-placeholder"><Bot aria-hidden="true" size={15} />{zh ? '新会话' : 'New conversation'}</span> : null}
       </div>
       <button ref={newSessionRef} type="button" aria-label={zh ? '新建会话' : 'New conversation'} title={zh ? '新建会话' : 'New conversation'} disabled={session.sending || session.loading} onClick={() => void session.newSession()} className="agent-icon-button"><Plus aria-hidden="true" size={17} /></button>
+      <button ref={clearContextButtonRef} type="button" aria-label={zh ? '清空上下文' : 'Clear conversation context'} title={clearContextTitle} disabled={clearContextDisabled} onClick={clearContext} className="agent-icon-button"><Eraser aria-hidden="true" size={17} /></button>
       <details ref={historyRef} className="agent-conversation-history" onKeyDown={(event) => { if (event.key === 'Escape' && historyRef.current?.open) { event.preventDefault(); historyRef.current.open = false; historyRef.current.querySelector<HTMLElement>('summary')?.focus(); } }}>
         <summary aria-label={zh ? '会话历史' : 'Conversation history'} title={zh ? '会话历史' : 'Conversation history'} className="agent-icon-button"><History aria-hidden="true" size={17} /></summary>
         <div className="agent-history-menu">
@@ -354,7 +423,23 @@ export function AgentSessionPanel({ pageId, spaceId, pageTitle, snapshot, direct
             {turn.status === 'queued' || turn.status === 'running' ? <AgentActivity status={turn.status} progress={turn.progress} createdAt={turn.createdAt} /> : null}
             {turn.directory ? <p className="mb-2 text-xs text-gray-500" aria-label={messages['agent.directoryRead']}>{turn.directory.unavailableReason ? `${turn.directory.title} · ${messages['agent.directoryUnavailable']}` : <>{turn.directory.title} · {turn.directory.pageCount}{zh ? ' 篇文档' : ` ${turn.directory.pageCount === 1 ? 'page' : 'pages'}`}{turn.directory.recursive ? ` · ${messages['agent.subfolders']}` : ''}</>}</p> : null}
             {turn.result?.summary || turn.progressText ? <Markdown className="agent-reply-content" allowImages={false} highlightCode={false}>{turn.result?.summary ?? turn.progressText}</Markdown> : null}
-            {turn.status === 'failed' ? <p role="alert" className="text-xs text-red-700">{zh ? '本轮执行失败。可检查上下文后重试，或新建会话。' : 'This turn failed. Check the context and retry, or start a new conversation.'}</p> : null}
+            {turn.status === 'failed' ? (
+              <div className="space-y-2">
+                <p role="alert" className="text-xs text-red-700">{failureMessage(turn)}</p>
+                {turn.failureCode === 'insufficient_credits' ? (
+                  <button
+                    type="button"
+                    onClick={() => dispatchOpenBillingModal({
+                      tab: 'plans',
+                      hint: zh ? '当前 AI 积分不足，开通会员或购买积分包后即可继续执行。' : 'Top up or activate a plan to continue running AI tasks.',
+                    })}
+                    className="inline-flex items-center gap-1 rounded-md bg-blue-600 px-2.5 py-1 text-xs font-medium text-white hover:bg-blue-700"
+                  >
+                    {zh ? '立即充值 / 购买套餐' : 'Top up / Buy Credits'}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {turn.result?.document ? <div className="agent-acceptance-receipt"><p>{turn.result.document.operation === 'created' ? (zh ? '文档已创建并保存。' : 'Document created and saved.') : (zh ? '文档已修改并保存。' : 'Document updated and saved.')}</p><Link to={`/pages/${encodeURIComponent(turn.result.document.pageId)}`}>{turn.result.document.title}</Link></div> : candidate?.status === 'accepted' || candidate?.acceptedEditIds?.length ? <div className="agent-acceptance-receipt"><p>{zh ? '已接受到草稿，仍需保存页面。' : 'Accepted to draft. Save the page to publish these changes.'}</p><details className="agent-acceptance-history"><summary>{zh ? '接受记录说明' : 'About this acceptance record'}</summary><p className="text-xs text-gray-600">{zh ? '历史接受记录：曾接受到草稿。编辑器撤销/重做只改变正文，不回退本记录或笔记；再次应用请重新生成。' : 'Acceptance record: previously accepted into the draft. Editor Undo/Redo changes text, not this record or notes. Regenerate to apply again.'}</p></details></div> : null}
             {turn.mode === 'proposal' && candidate && candidate.status !== 'generating' ? <div className="agent-candidate-review">
               {(!samePage || !canAccept) && turn.pageId ? <Link className="block text-blue-700" to={`/pages/${turn.pageId}/edit`}>{zh ? '打开目标文档编辑以审阅' : 'Open target document to review'}</Link> : null}

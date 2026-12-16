@@ -15,7 +15,8 @@ import { readWorkspacePosition } from '../space-workspace/workspaceNavigation';
 import { addPersonalNote, loadPersonalNotes, savePersonalNotes } from './reviewComments';
 import { captureAssistTarget } from './assistTargets';
 
-vi.mock('../../api/client', () => ({
+vi.mock('../../api/client', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../api/client')>(),
   default: { get: vi.fn(), post: vi.fn(), patch: vi.fn(), delete: vi.fn() },
 }));
 const contentTreeMocks = vi.hoisted(() => ({ getContentTreeRevision: vi.fn() }));
@@ -287,6 +288,7 @@ describe('PagePreview checklist saves', () => {
   });
 
   beforeEach(() => {
+    localStorage.clear();
     vi.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
     vi.spyOn(window, 'scrollBy').mockImplementation(() => undefined);
     scrollIntoViewMock = vi.fn();
@@ -485,13 +487,18 @@ describe('PagePreview checklist saves', () => {
 
   it('cannot refill the cleared cache from a previous session scroll callback during logout', async () => {
     queuePages({ data: page({ content: '# Previous session position' }) });
+    const logoutAcknowledged = deferred<void>();
+    vi.mocked(api.post).mockImplementationOnce(async () => {
+      await logoutAcknowledged.promise;
+      return { data: undefined };
+    });
     localStorage.setItem('token', 'token-a');
     localStorage.setItem('user', JSON.stringify({ id: 'user-a' }));
     const SessionHarness = () => {
       const { user, logout } = useAuth();
       return <>
         <button type="button" onClick={() => {
-          logout();
+          void logout();
           // Existing listeners can still run before React commits the auth transition.
           fireEvent.scroll(window);
         }}>Logout</button>
@@ -510,6 +517,15 @@ describe('PagePreview checklist saves', () => {
     fireEvent.scroll(window);
     expect(readWorkspacePosition(entryKey, 'page-1')).not.toBeNull();
     fireEvent.click(screen.getByRole('button', { name: 'Logout' }));
+    expect(readWorkspacePosition(entryKey, 'page-1')).toBeNull();
+    fireEvent.scroll(window);
+    expect(readWorkspacePosition(entryKey, 'page-1')).toBeNull();
+    expect(localStorage.getItem('token')).toBe('token-a');
+    expect(screen.getByRole('heading', { name: 'Previous session position' })).toBeVisible();
+    expect(api.post).toHaveBeenCalledWith('/auth/unihub/logout', {}, expect.objectContaining({ timeout: 5000 }));
+
+    await act(async () => { logoutAcknowledged.resolve(); });
+    expect(screen.queryByRole('heading', { name: 'Previous session position' })).not.toBeInTheDocument();
     expect(readWorkspacePosition(entryKey, 'page-1')).toBeNull();
   });
 
@@ -1433,6 +1449,33 @@ describe('PagePreview checklist saves', () => {
     expect(agentPostCalls()).toHaveLength(0); expect(pagePatchCalls()).toHaveLength(0);
   });
 
+  it('lets a reading-view author delete an orphan note without editing the page body', async () => {
+    const current = page({ content: 'The replacement passage', capabilities: { canEdit: false } });
+    const target = captureAssistTarget('The removed passage', 'selection', 0, 19, current.updatedAt)!;
+    serverNotes = [{
+      id: 'orphan-note', spaceId: current.spaceId, pageId: current.id, body: 'Outdated annotation', target,
+      status: 'pending', author: { type: 'user', id: 'reader', name: 'Reader' }, canEdit: true,
+      createdAt: current.createdAt, updatedAt: current.updatedAt,
+    }];
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' })); localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    vi.mocked(api.delete).mockImplementation(async (url) => {
+      if (url !== '/spaces/space-1/pages/page-1/notes/orphan-note') throw new Error('Unexpected delete');
+      serverNotes = []; return { data: { deleted: true } };
+    });
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1']}><Routes><Route path="/pages/:id" element={<PagePreview />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+    await screen.findByRole('heading', { name: 'Checklist' });
+    fireEvent.click(screen.getByRole('tab', { name: 'Page notes' }));
+    const panel = await screen.findByRole('region', { name: 'Page notes' });
+    expect(within(panel).getByText('Original passage changed or anchor is ambiguous')).toBeVisible();
+    fireEvent.click(within(panel).getByRole('button', { name: 'Delete note' }));
+    await waitFor(() => expect(within(panel).queryByText('Outdated annotation')).not.toBeInTheDocument());
+    expect(api.delete).toHaveBeenCalledExactlyOnceWith('/spaces/space-1/pages/page-1/notes/orphan-note', expect.objectContaining({ data: { expectedUpdatedAt: current.updatedAt } }));
+    expect(screen.getByText('The replacement passage')).toBeVisible();
+    expect(pagePatchCalls()).toHaveLength(0);
+    expect(agentPostCalls()).toHaveLength(0);
+  });
+
   it('opens and activates a page note from the query while preserving hash scrolling', async () => {
     const current = page({ content: '# Passage\n\nA passage worth noting', capabilities: { canEdit: false } });
     const target = captureAssistTarget(current.content, 'selection', current.content.indexOf('A passage'), current.content.indexOf('A passage') + 9, current.updatedAt)!;
@@ -1450,6 +1493,111 @@ describe('PagePreview checklist saves', () => {
     await waitFor(() => expect(scrollIntoViewMock.mock.instances).toContain(heading));
     const panel = await screen.findByRole('region', { name: 'Page notes' });
     expect(within(panel).getByRole('checkbox', { name: 'Open this note' }).closest('li')).toHaveAttribute('data-active-note', 'true');
+  });
+
+  it('lets a mentioned viewer reply and resolve a note opened from the notification link', async () => {
+    const current = page({ content: 'Review this passage', capabilities: { canEdit: false } });
+    const target = captureAssistTarget(current.content, 'selection', 0, 6, current.updatedAt)!;
+    const note = {
+      id: 'mentioned-note', spaceId: current.spaceId, pageId: current.id, body: 'Please confirm', target,
+      status: 'pending' as const, author: { type: 'user' as const, id: 'owner', name: 'Owner' }, canEdit: false,
+      canReply: true, canChangeStatus: true, createdAt: current.createdAt, updatedAt: current.updatedAt,
+    };
+    const notePath = `/spaces/${current.spaceId}/pages/${current.id}/notes/${note.id}`;
+    const originalVersion = note.updatedAt;
+    serverNotes = [note];
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' }));
+    localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    vi.mocked(api.post).mockImplementation(async (url) => {
+      if (url !== `${notePath}/replies`) throw new Error('Unexpected POST');
+      return { data: { id: 'reply-1', body: 'Confirmed', author: { type: 'user', id: 'reader', name: 'Reader' }, createdAt: current.updatedAt } };
+    });
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1?note=mentioned-note']}><Routes><Route path="/pages/:id" element={<PagePreview />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+
+    const panel = within(await screen.findByRole('region', { name: 'Page notes' }));
+    fireEvent.click(panel.getByRole('button', { name: /^Reply$/ }));
+    fireEvent.change(panel.getByRole('textbox', { name: 'Reply to note' }), { target: { value: 'Confirmed' } });
+    fireEvent.click(panel.getByRole('button', { name: 'Send reply' }));
+    expect(within(await panel.findByRole('list', { name: 'Note replies' })).getByText('Confirmed')).toBeVisible();
+    expect(api.post).toHaveBeenCalledWith(`${notePath}/replies`, { clientReplyId: expect.any(String), body: 'Confirmed' }, expect.anything());
+    fireEvent.click(panel.getByRole('button', { name: 'Mark resolved' }));
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith(notePath, { expectedUpdatedAt: originalVersion, status: 'resolved' }, expect.anything()));
+    const reopen = await panel.findByRole('button', { name: 'Reopen' });
+    await waitFor(() => expect(reopen).toBeEnabled());
+    const resolvedVersion = note.updatedAt;
+    fireEvent.click(reopen);
+    await waitFor(() => expect(api.patch).toHaveBeenCalledWith(notePath, { expectedUpdatedAt: resolvedVersion, status: 'pending' }, expect.anything()));
+    expect(panel.queryByRole('button', { name: 'Delete note' })).not.toBeInTheDocument();
+  });
+
+  it('opens a resolved note even when its quoted passage has been removed, and preserves a safe search return', async () => {
+    const oldContent = 'Original passage that has now been removed';
+    const current = page({ content: 'Replacement page body', capabilities: { canEdit: false } });
+    const target = captureAssistTarget(oldContent, 'selection', 0, oldContent.length, current.updatedAt)!;
+    serverNotes = [{
+      id: 'stale-deep-note', spaceId: current.spaceId, pageId: current.id, body: 'Keep this searchable note', target,
+      status: 'resolved', author: { type: 'user', id: 'reader', name: 'Reader' }, canEdit: true,
+      createdAt: current.createdAt, updatedAt: current.updatedAt,
+    }];
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' })); localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    const back = '/spaces/space-1/notes?query=removed&status=all&author=me&scope=space';
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1?note=stale-deep-note&notesReturn=' + encodeURIComponent(back)]}><Routes><Route path="/pages/:id" element={<PagePreview />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+
+    const panel = await screen.findByRole('region', { name: 'Page notes' });
+    await waitFor(() => expect(within(panel).getByRole('checkbox', { name: 'Keep this searchable note' }).closest('li')).toHaveAttribute('data-active-note', 'true'));
+    expect(within(panel).getByText('Original passage changed or anchor is ambiguous')).toBeVisible();
+    expect(screen.getByRole('link', { name: 'Back to notes' })).toHaveAttribute('href', back);
+    expect(screen.getByRole('tab', { name: /Current page/ })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tab', { name: 'All notes' })).toBeVisible();
+    expect(pagePatchCalls()).toHaveLength(0);
+    expect(agentPostCalls()).toHaveLength(0);
+  });
+
+  it('keeps current-page note selections while browsing the separate all-notes scope', async () => {
+    const current = page({ content: 'A passage worth noting', capabilities: { canEdit: false } });
+    const target = captureAssistTarget(current.content, 'selection', 0, 9, current.updatedAt)!;
+    serverNotes = [{ id: 'kept-selection', spaceId: current.spaceId, pageId: current.id, body: 'Keep my selection', target,
+      status: 'pending', author: { type: 'user', id: 'reader', name: 'Reader' }, canEdit: true,
+      createdAt: current.createdAt, updatedAt: current.updatedAt }];
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' })); localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => url === '/page-notes'
+      ? { data: { notes: [], total: 0, nextCursor: null } }
+      : notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1']}><Routes><Route path="/pages/:id" element={<PagePreview />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+    fireEvent.click(await screen.findByRole('tab', { name: 'Page notes' }));
+    const panel = await screen.findByRole('region', { name: 'Page notes' });
+    fireEvent.click(await within(panel).findByRole('checkbox', { name: 'Keep my selection' }));
+    fireEvent.click(document.querySelector<HTMLElement>('[data-note-id="kept-selection"]')!);
+    fireEvent.click(screen.getByRole('tab', { name: 'All notes' }));
+    await screen.findByRole('region', { name: 'All notes' });
+    expect(screen.queryByRole('region', { name: 'Page notes' })).not.toBeInTheDocument();
+    fireEvent.click(document.querySelector<HTMLElement>('[data-note-id="kept-selection"]')!);
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Current page/ })).toHaveAttribute('aria-selected', 'true'));
+    expect(within(screen.getByRole('region', { name: 'Page notes' })).getByRole('checkbox', { name: 'Keep my selection' })).toBeChecked();
+    expect(pagePatchCalls()).toHaveLength(0);
+    expect(agentPostCalls()).toHaveLength(0);
+  });
+
+  it('preserves the note-search return context when entering edit mode', async () => {
+    const current = page();
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' })); localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    const back = '/spaces/space-1/notes?query=rollback&status=all&author=me&scope=space';
+    const Probe = () => <p data-testid="edit-context">{useLocation().search}</p>;
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1?notesReturn=' + encodeURIComponent(back)]}><Routes><Route path="/pages/:id" element={<PagePreview />} /><Route path="/pages/:id/edit" element={<Probe />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+    fireEvent.click(await screen.findByRole('button', { name: 'Edit' }));
+    expect(new URLSearchParams(screen.getByTestId('edit-context').textContent ?? '').get('notesReturn')).toBe(back);
+  });
+
+  it('does not offer external note-search return paths', async () => {
+    const current = page({ content: 'A passage worth noting', capabilities: { canEdit: false } });
+    localStorage.setItem('user', JSON.stringify({ id: 'reader' })); localStorage.setItem('token', 'test');
+    vi.mocked(api.get).mockImplementation(async (url) => notesGet(url) ?? ({ data: url === '/assist/sessions' || url.startsWith('/knowledge') ? [] : current }));
+    render(<LanguageProvider><AuthProvider><AgentSessionRegistryProvider userId="reader"><MemoryRouter initialEntries={['/pages/page-1?notesReturn=' + encodeURIComponent('//example.com/notes')]}><Routes><Route path="/pages/:id" element={<PagePreview />} /></Routes></MemoryRouter></AgentSessionRegistryProvider></AuthProvider></LanguageProvider>);
+    expect(await screen.findByRole('heading', { name: 'Checklist' })).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Back to notes' })).not.toBeInTheDocument();
   });
 
   it('keeps the page usable when a page-note deep link does not belong to the loaded page', async () => {

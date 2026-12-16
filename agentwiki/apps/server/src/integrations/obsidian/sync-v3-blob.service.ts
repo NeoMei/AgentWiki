@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Readable } from 'node:stream';
-import { Inject, Injectable } from '@nestjs/common';
+import { Inject, Injectable, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import type {
   BlobChunkReceiptV3,
@@ -8,6 +8,7 @@ import type {
   SyncAttachmentV3,
 } from '@neomei/agentwiki-sync-protocol';
 import { PrismaService } from '../../database/prisma.service';
+import { UniHubQuotaService } from '../../billing/unihub-quota.service';
 import { AuthorizationService } from '../../core/authorization/authorization.service';
 import {
   ATTACHMENT_CONFIG,
@@ -99,6 +100,7 @@ export class SyncV3BlobService {
     private readonly capabilities: SyncCapabilitiesService,
     private readonly authorization: AuthorizationService,
     private readonly immutableRevisions: SyncV3ImmutableRevisionService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   async putChunk(
@@ -124,6 +126,7 @@ export class SyncV3BlobService {
     );
     this.assertBlobLimits(initial, limits);
     this.assertChunkUploadState(initial);
+    await this.quota?.assertFileSizeWithinLimit(spaceId, initial.sizeBytes, principal.userId);
 
     let staged: StagedBlobChunkUpload;
     try {

@@ -2,6 +2,11 @@ import { SourceFreshnessModule } from './core/source-freshness/source-freshness.
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { DatabaseModule } from './database/database.module';
+import { RedisModule } from './database/redis.module';
+import { SeamlessUniHubClient } from './core/auth/unihub/seamless-unihub-client';
+import { UniHubClient } from './core/auth/unihub/unihub-client';
+import { UniHubSessionService } from './core/auth/unihub/unihub-session.service';
+import { UniHubManagedKeyService } from './billing/unihub-managed-key.service';
 import { IngestQueue } from './knowledge-pipeline/ingest.queue';
 import { AssistDocumentWriter } from './assist/assist-document-writer';
 import { AssistSessionService } from './assist/assist-session.service';
@@ -28,8 +33,13 @@ import { PageResultService } from './collaboration-workflows/page-result.service
 import { TemplateEffectsService } from './page-templates/template-effects.service';
 
 @Module({
-  imports: [SourceFreshnessModule, ConfigModule.forRoot({ isGlobal: true }), DatabaseModule, SearchCoreModule, CollaborationModule, SyncModule, KnowledgeGraphModule, AttachmentStorageModule],
+  imports: [SourceFreshnessModule, ConfigModule.forRoot({ isGlobal: true }), DatabaseModule, RedisModule, SearchCoreModule, CollaborationModule, SyncModule, KnowledgeGraphModule, AttachmentStorageModule],
   providers: [
+    SeamlessUniHubClient,
+    UniHubClient,
+    UniHubSessionService,
+    UniHubManagedKeyService,
+    { provide: 'UNIHUB_ASSIST_PROVIDER_RESOLVER', useExisting: UniHubManagedKeyService },
     ContentTreeService,
     PagePublicationService,
     PageResultService,

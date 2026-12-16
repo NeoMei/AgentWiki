@@ -3,17 +3,23 @@ import React, { lazy, Suspense, useState } from 'react';
 import { RouterProvider, Routes, Route, Navigate, createBrowserRouter, createMemoryRouter, useLocation, useParams } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
-import { Layout } from './components/Layout';
 import { ErrorBoundary } from './components/ErrorBoundary';
-import { ProductPage } from './features/about/ProductPage';
+import { SignInProgress } from './features/auth/SignInProgress';
+import { safeUniHubReturnTo, workspaceSignInCallback } from './features/auth/unihubNavigation';
 const GuideLayout = lazy(() => import('./features/guide/GuideLayout').then((module) => ({ default: module.GuideLayout })));
 import {
   SpaceWorkspaceProvider,
   type SpaceWorkspaceMode,
 } from './features/space-workspace/SpaceWorkspaceContext';
 import { NavigationGuardProvider } from './features/space-workspace/workspaceNavigation';
+import { BillingProvider } from './features/billing/BillingContext';
 
+const Layout = lazy(() => import('./components/Layout').then((module) => ({ default: module.Layout })));
+const ProductPage = lazy(() => import('./features/about/ProductPage').then((module) => ({ default: module.ProductPage })));
+const BrandPage = lazy(() => import('./features/about/BrandPage').then((module) => ({ default: module.BrandPage })));
+const UniHubPage = lazy(() => import('./features/auth/UniHubPage'));
 const Dashboard = lazy(() => import('./features/dashboard/Dashboard').then((module) => ({ default: module.Dashboard })));
+const NotesPage = lazy(() => import('./features/page-notes/NotesPage').then((module) => ({ default: module.NotesPage })));
 const SearchResults = lazy(() => import('./features/search/SearchResults').then((module) => ({ default: module.SearchResults })));
 const Profile = lazy(() => import('./features/profile/Profile').then((module) => ({ default: module.Profile })));
 const ForcePasswordChange = lazy(() => import('./features/auth/ForcePasswordChange').then((module) => ({ default: module.ForcePasswordChange })));
@@ -83,54 +89,73 @@ const WorkspaceRoute: React.FC<{
   );
 };
 
-export const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { token, user } = useAuth();
+// Reuse section loading chrome so additional lazy sections keep startup bytes bounded.
+const SectionRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => (
+  <WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}>{children}</Suspense></WorkspaceRoute>
+);
+
+export const safeNativeReturnTo = safeUniHubReturnTo;
+
+export const ProtectedRoute: React.FC<{ children: React.ReactNode; allowSignedOut?: boolean }> = ({ children, allowSignedOut }) => {
+  const { token, user, fromAnotherTab } = useAuth();
   const location = useLocation();
-  if (!token) return <Navigate to="/?intent=workspace#login" replace />;
-  if (user?.mustChangePassword && location.pathname !== '/change-password') {
-    return <Navigate to="/change-password" replace />;
+  const workspaceReturnTo = location.pathname + location.search + location.hash;
+  if (!token && !allowSignedOut) {
+    return <Navigate to="/?intent=workspace#login" replace state={{ workspaceReturnTo }} />;
+  }
+  if (token && user?.mustChangePassword && location.pathname !== '/change-password') {
+    const state = fromAnotherTab ? null : { passwordUserId: user.id, passwordReturnTo: workspaceReturnTo };
+    return <Navigate to="/change-password" replace state={state} />;
   }
   return <>{children}</>;
 };
 
 const AppRoutes: React.FC = () => {
+  const callback = workspaceSignInCallback(useLocation());
   const { user } = useAuth();
+  if (callback) {
+    return <Suspense fallback={<SignInProgress />}><UniHubPage workspaceCallback={callback} /></Suspense>;
+  }
   const workspaceUserId = typeof user?.id === 'string' && user.id ? user.id : 'authenticated';
   return (
     <AgentSessionRegistryProvider key={workspaceUserId} userId={workspaceUserId}>
     <SpaceWorkspaceProvider userId={workspaceUserId}>
     <Routes>
-      <Route element={<ProtectedRoute><Layout /></ProtectedRoute>}>
+      <Route element={<ProtectedRoute><Suspense fallback={<RouteLoading />}><Layout /></Suspense></ProtectedRoute>}>
         <Route path="/dashboard" element={<Suspense fallback={<RouteLoading />}><Dashboard /></Suspense>} />
-        <Route path="/spaces/:id/new" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><NewContentPage /></Suspense></WorkspaceRoute>} />
+        <Route path="/spaces/:id/new" element={<SectionRoute><NewContentPage /></SectionRoute>} />
         <Route path="/spaces/:id" element={<WorkspaceRoute mode="directory"><></></WorkspaceRoute>} />
         <Route path="/pages/:id" element={<WorkspaceRoute mode="read" pageRoute><Suspense fallback={<RouteLoading />}><PagePreview /></Suspense></WorkspaceRoute>} />
         <Route path="/pages/:id/edit" element={<WorkspaceRoute mode="edit" pageRoute><Suspense fallback={<RouteLoading />}><PageEditor /></Suspense></WorkspaceRoute>} />
         <Route path="/pages/:id/versions" element={<WorkspaceRoute mode="versions" pageRoute><Suspense fallback={<RouteLoading />}><PageVersionHistory /></Suspense></WorkspaceRoute>} />
         <Route path="/search" element={<Suspense fallback={<RouteLoading />}><SearchResults /></Suspense>} />
-        <Route path="/spaces/:spaceId/graph" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><KnowledgeGraph /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/members" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><SpaceMembers /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/settings" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><SpaceSettings /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/settings/page-templates" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><PageTemplateManager /></Suspense></WorkspaceRoute>} />
+        <Route path="/spaces/:spaceId/graph" element={<SectionRoute><KnowledgeGraph /></SectionRoute>} />
+        <Route path="/spaces/:id/members" element={<SectionRoute><SpaceMembers /></SectionRoute>} />
+        <Route path="/spaces/:id/settings" element={<SectionRoute><SpaceSettings /></SectionRoute>} />
+        <Route path="/spaces/:id/settings/page-templates" element={<SectionRoute><PageTemplateManager /></SectionRoute>} />
         <Route path="/spaces/:id/docs" element={<WorkspaceRoute mode="section"><Navigate to="../sources" relative="path" replace /></WorkspaceRoute>} />
         <Route path="/change-password" element={<Suspense fallback={<RouteLoading />}><ForcePasswordChange /></Suspense>} />
         <Route path="/profile" element={<Suspense fallback={<RouteLoading />}><Profile /></Suspense>} />
         <Route path="/agents" element={<Suspense fallback={<RouteLoading />}><AgentList /></Suspense>} />
         <Route path="/agents/:id" element={<Suspense fallback={<RouteLoading />}><AgentDetail /></Suspense>} />
-        <Route path="/spaces/:id/sources" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><SourcesPage /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/runs/:runId" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><LegacyRunsRoute /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/runs" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><LegacyRunsRoute /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/collaboration" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><CollaborationWorkspace /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/collaboration/templates/new" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><TemplateEditor mode="create" /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/collaboration/templates/:templateId" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><TemplateEditor mode="edit" /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/collaboration/templates/:templateId/start" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><RunStartWizard /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/collaboration/runs/:runId" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><RunDashboard /></Suspense></WorkspaceRoute>} />
-        <Route path="/spaces/:id/taskboard" element={<WorkspaceRoute mode="section"><Suspense fallback={<RouteLoading />}><TaskboardPage /></Suspense></WorkspaceRoute>} />
+        <Route path="/spaces/:id/sources" element={<SectionRoute><SourcesPage /></SectionRoute>} />
+        <Route path="/spaces/:id/runs/:runId" element={<SectionRoute><LegacyRunsRoute /></SectionRoute>} />
+        <Route path="/spaces/:id/runs" element={<SectionRoute><LegacyRunsRoute /></SectionRoute>} />
+        <Route path="/spaces/:id/collaboration" element={<SectionRoute><CollaborationWorkspace /></SectionRoute>} />
+        <Route path="/spaces/:id/collaboration/templates/new" element={<SectionRoute><TemplateEditor mode="create" /></SectionRoute>} />
+        <Route path="/spaces/:id/collaboration/templates/:templateId" element={<SectionRoute><TemplateEditor mode="edit" /></SectionRoute>} />
+        <Route path="/spaces/:id/collaboration/templates/:templateId/start" element={<SectionRoute><RunStartWizard /></SectionRoute>} />
+        <Route path="/spaces/:id/collaboration/runs/:runId" element={<SectionRoute><RunDashboard /></SectionRoute>} />
+        <Route path="/spaces/:id/taskboard" element={<SectionRoute><TaskboardPage /></SectionRoute>} />
+        <Route path="/spaces/:id/notes" element={<SectionRoute><NotesPage /></SectionRoute>} />
         <Route path="/review" element={<Suspense fallback={<RouteLoading />}><ReviewPage /></Suspense>} />
         <Route path="/notifications" element={<Suspense fallback={<RouteLoading />}><NotificationsPage /></Suspense>} />
         <Route path="/admin" element={<Suspense fallback={<RouteLoading />}><AdminPage /></Suspense>} />
       </Route>
-      <Route path="/" element={<ProductPage />} />
+      <Route path="/" element={<Suspense fallback={<RouteLoading />}><ProductPage /></Suspense>} />
+      <Route path="/brand" element={<Suspense fallback={<RouteLoading />}><BrandPage /></Suspense>} />
+      <Route path="/en/brand" element={<Suspense fallback={<RouteLoading />}><BrandPage routeLocale="en" /></Suspense>} />
+      <Route path="/unihub" element={<Suspense fallback={<RouteLoading />}><UniHubPage /></Suspense>} />
       <Route path="/guide" element={<Suspense fallback={<RouteLoading />}><GuideLayout><UsageGuide /></GuideLayout></Suspense>} />
       <Route path="/guide/agent-onboard" element={<Suspense fallback={<RouteLoading />}><GuideLayout><OnboardPage /></GuideLayout></Suspense>} />
       <Route path="/guide/obsidian" element={<Suspense fallback={<RouteLoading />}><GuideLayout><ObsidianGuide /></GuideLayout></Suspense>} />
@@ -141,7 +166,7 @@ const AppRoutes: React.FC = () => {
       <Route path="/guide/docs/security" element={<Suspense fallback={<RouteLoading />}><GuideLayout><DocsSecurity /></GuideLayout></Suspense>} />
       <Route path="/guide/docs/sync" element={<Suspense fallback={<RouteLoading />}><GuideLayout><DocsSync /></GuideLayout></Suspense>} />
       <Route path="/onboard" element={<Navigate to="/guide/agent-onboard" replace />} />
-      <Route path="/onboard/device" element={<Suspense fallback={<RouteLoading />}><OnboardDevicePage /></Suspense>} />
+      <Route path="/onboard/device" element={<ProtectedRoute allowSignedOut><Suspense fallback={<RouteLoading />}><OnboardDevicePage /></Suspense></ProtectedRoute>} />
       <Route path="/docs" element={<Navigate to="/guide/docs" replace />} />
       <Route path="/docs/architecture" element={<Navigate to="/guide/docs/architecture" replace />} />
       <Route path="/docs/features" element={<Navigate to="/guide/docs/features" replace />} />
@@ -158,9 +183,11 @@ const AppProviders: React.FC = () => (
   <LanguageProvider>
     <ErrorBoundary>
       <AuthProvider>
-        <NavigationGuardProvider>
-          <AppRoutes />
-        </NavigationGuardProvider>
+        <BillingProvider>
+          <NavigationGuardProvider>
+            <AppRoutes />
+          </NavigationGuardProvider>
+        </BillingProvider>
       </AuthProvider>
     </ErrorBoundary>
   </LanguageProvider>

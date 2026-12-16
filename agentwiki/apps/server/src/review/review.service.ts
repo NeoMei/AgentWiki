@@ -3,6 +3,7 @@ import { validateSourcePublication } from '../knowledge-pipeline/source-head';
 import { assertPageTitle } from '../core/page/page-title';
 import { BadRequestException, Injectable, Optional } from '@nestjs/common';
 import { BusinessException } from '../core/filters/business-error';
+import { UniHubQuotaService } from '../billing/unihub-quota.service';
 import { AuthorizationService, type Principal, type SpaceRole } from '../core/authorization/authorization.service';
 import { Prisma } from '@prisma/client';
 import { createHash, randomUUID } from 'crypto';
@@ -54,6 +55,7 @@ export class ReviewService {
     private syncPaths: ReadableSyncPathService,
     @Optional() private graphMaintenance?: GraphMaintenance,
     private contentTree?: ContentTreeService,
+    @Optional() private readonly quota?: UniHubQuotaService,
   ) {}
 
   private requireContentTree(): ContentTreeService {
@@ -801,6 +803,7 @@ export class ReviewService {
             resourceId = existingSourcePage.id;
             pageIdByKnowledgeKey.set(existingSourcePage.knowledgeKey, existingSourcePage.id);
           } else {
+            await this.quota?.assertCanCreatePages(changeSet.spaceId, 1, authorId, tx);
             const knowledgeKey = payload.knowledgeKey || randomUUID();
             const pageId = randomUUID();
             const placement = await this.requireContentTree().placePage(lockedTx as any, {

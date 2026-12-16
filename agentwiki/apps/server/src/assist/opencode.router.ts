@@ -8,6 +8,7 @@ import { OpencodeCliRunner } from './opencode.runner';
 import { AUTO_JSON_FORMAT_REMINDER, autoActions, parseAutoDecision, parseAutoResponse, withAutoFormatRetry } from './assist-auto-response';
 import { composeAssistOutputScope } from './assist-target';
 import { AgentExecutionProgress } from './assist-progress';
+import type { UniHubAssistProviderResolver } from '../billing/unihub-managed-key.service';
 import {
   AssistAttemptSummary,
   AgentAutoAction,
@@ -20,6 +21,7 @@ import {
   OpencodeExecutionError,
   OpencodeRoutingError,
   OpencodeRunner,
+  UniHubOpencodeProvider,
 } from './opencode.types';
 
 const LEASE_SAFETY_MS = 5_000;
@@ -36,6 +38,7 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
     @Inject('MODEL_HEALTH_STORE') private readonly health: ModelHealthStore,
     private readonly configService: ConfigService,
     @Optional() @Inject('OPENCODE_NOW') private readonly now: () => number = Date.now,
+    @Optional() @Inject('UNIHUB_ASSIST_PROVIDER_RESOLVER') private readonly unihubResolver?: UniHubAssistProviderResolver,
   ) {}
 
   onModuleInit(): void {
@@ -59,15 +62,42 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
       : task.leaseExpiresAtMs - LEASE_SAFETY_MS;
     const deadline = Math.min(this.now() + this.config.totalTimeoutMs, leaseDeadline);
 
+    let unihubProvider: UniHubOpencodeProvider | null = null;
+    if (this.unihubResolver?.enabled && task.requestedByUserId) {
+      try {
+        unihubProvider = await this.withinDeadline(
+          () => this.unihubResolver!.resolveForUser(task.requestedByUserId!, task.taskId),
+          deadline,
+        );
+      } catch (error: any) {
+        const mapped: FailureCode = error?.errorCode === 'INSUFFICIENT_CREDITS'
+          ? 'insufficient_credits'
+          : error?.errorCode === 'AUTH_REQUIRED'
+            ? 'auth_failed'
+            : this.errorCode(error);
+        throw this.routingError(mapped, [], { ...EMPTY_USAGE }, 0);
+      }
+    }
+
     let candidates: ModelCandidate[];
-    try {
-      candidates = this.limitCandidates(buildCandidates(
-        await this.withinDeadline(() => this.catalog.getModels(), deadline),
-        this.config,
-        prompt,
-      ));
-    } catch (error) {
-      throw this.routingError(this.errorCode(error), [], { ...EMPTY_USAGE }, 0);
+    if (unihubProvider) {
+      const zeroPrice = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+      candidates = unihubProvider.models.map((modelId) => ({
+        id: `unihub/${modelId}`,
+        tier: 'paid',
+        price: zeroPrice,
+        estimatedCost: 0,
+      }));
+    } else {
+      try {
+        candidates = this.limitCandidates(buildCandidates(
+          await this.withinDeadline(() => this.catalog.getModels(), deadline),
+          this.config,
+          prompt,
+        ));
+      } catch (error) {
+        throw this.routingError(this.errorCode(error), [], { ...EMPTY_USAGE }, 0);
+      }
     }
 
     if (candidates.length === 0) {
@@ -90,7 +120,9 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
     let action: AgentAutoAction | undefined;
     const actions = autoActions(task);
 
-    for (const candidate of selected) {
+    let keyRotated = false;
+    for (let candidateIndex = 0; candidateIndex < selected.length; candidateIndex += 1) {
+      const candidate = selected[candidateIndex];
       if (task.signal?.aborted) throw this.routingError('cancelled', attempts, totalUsage, totalCost, candidate);
       if (task.isActive) {
         let active: boolean;
@@ -124,6 +156,7 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
         if (task.mode === 'auto' && !action) {
           const decision = await this.runner.runModel(prompt, candidate.id, attemptDeadline - this.now(), undefined,
             { signal: task.signal, mode: 'auto', stage: 'decision', actions,
+              ...(unihubProvider ? { unihubProvider } : {}),
               ...(task.onProgress ? { onProgress: (progress: AgentExecutionProgress) => {
                 if (!task.signal?.aborted) task.onProgress?.({ phase: progress.phase, attempt });
               } } : {}),
@@ -147,9 +180,10 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
             candidate.id,
             generationRemaining,
             task.onStreamChunk,
-            ...(task.signal || task.mode || task.onAnswerText || task.onProgress || task.context?.directory ? [{ signal: task.signal, mode: task.mode, onAnswerText: task.onAnswerText,
+            ...(task.signal || task.mode || task.onAnswerText || task.onProgress || task.context?.directory || unihubProvider ? [{ signal: task.signal, mode: task.mode, onAnswerText: task.onAnswerText,
               ...(task.mode === 'auto' ? { action, actions } : {}),
               ...(task.context?.directory ? { directory: task.context.directory } : {}),
+              ...(unihubProvider ? { unihubProvider } : {}),
               ...(task.onProgress ? { onProgress: (progress: AgentExecutionProgress) => {
                 if (!task.signal?.aborted) task.onProgress?.({ phase: progress.phase, attempt });
               } } : {}),
@@ -212,8 +246,31 @@ export class OpencodeModelRouter implements OpencodeRunner, AgentRuntimePort, On
           cost: failureCost,
         });
 
+        if (unihubProvider && code === 'auth_failed' && !keyRotated && task.requestedByUserId && this.unihubResolver) {
+          keyRotated = true;
+          await this.unihubResolver.invalidateKeyForUser(task.requestedByUserId, task.taskId).catch(() => undefined);
+          try {
+            const refreshed = await this.withinDeadline(
+              () => this.unihubResolver!.resolveForUser(task.requestedByUserId!, task.taskId),
+              deadline,
+            );
+            if (!refreshed) {
+              throw this.routingError('auth_failed', attempts, totalUsage, totalCost, candidate);
+            }
+            unihubProvider = refreshed;
+          } catch {
+            throw this.routingError('auth_failed', attempts, totalUsage, totalCost, candidate);
+          }
+          candidateIndex -= 1;
+          continue;
+        }
+
         if (task.signal?.aborted || code === 'cancelled' || !(error instanceof OpencodeExecutionError) || error.scope !== 'model') {
           throw this.routingError(code, attempts, totalUsage, totalCost, candidate);
+        }
+        // Per-user auth failures must never trip the shared model circuit breaker for other users.
+        if (unihubProvider && error.code === 'auth_failed') {
+          continue;
         }
         try {
           await this.withinDeadline(

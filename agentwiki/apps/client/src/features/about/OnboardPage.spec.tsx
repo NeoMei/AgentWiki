@@ -19,7 +19,9 @@ describe('Agent connection steps guide',()=>{
       fireEvent.click(screen.getByRole('button',{name:zh?'复制提示词':'Copy prompt'}));
       await waitFor(()=>expect(navigator.clipboard.writeText).toHaveBeenCalled());
       const prompt=vi.mocked(navigator.clipboard.writeText).mock.calls.slice(-1)[0][0];
-      expect(prompt).toContain(`@neomei/agentwiki-local-sync@${LOCAL_SYNC_VERSION} onboard start --server '${window.location.origin}/api' --client ${client === 'generic' ? '<actual-client>' : client} --protocol json`);
+      const actualClient = client === 'generic' ? '<actual-client>' : client;
+      expect(prompt).toContain(`<nodePath> <cliPath> onboard start --server '${window.location.origin}/api' --client ${actualClient} --protocol json`);
+      expect(prompt).toContain(`/onboard/runtime?client=${actualClient}&packageVersion=${LOCAL_SYNC_VERSION}`);
       expect(prompt).toContain('onboard status --session');expect(prompt).toContain('onboard continue --session');
       expect(prompt).toContain('--reply-file');expect(prompt).toContain('0600');
       expect(prompt).toContain('authorizationUrl');expect(prompt).toContain('retryAfterMs');expect(prompt).toContain('browserOpened');
@@ -53,6 +55,7 @@ describe('Agent connection steps guide',()=>{
     expect(prompt).toContain('onboard_status');
     expect(prompt).toContain('wiki_list_spaces');
     expect(prompt).toContain('wiki_get_page');
+    expect(prompt).toMatch(zh ? /wiki_get_writing_schema\(\{\}\).*写作/ : /wiki_get_writing_schema\(\{\}\).*authoring/);
     expect(prompt).not.toContain('wiki_identity');
     expect(prompt).toContain(zh ? '自动打开' : 'automatically opens');
     expect(prompt).toContain(zh ? '新建对话' : 'new conversation');
@@ -91,6 +94,14 @@ describe('Agent connection steps guide',()=>{
     expect(screen.getByText('知识导入可以稍后进行')).toBeInTheDocument();
     expect(screen.getByText('实际读取验证')).toBeInTheDocument();
     expect(screen.queryByText(/确认 Agent、Space、权限和本地扫描计划/)).not.toBeInTheDocument();
+  });
+  it.each([
+    ['zh-CN', /确认接入计划后.*创建一个智能体/, '前往智能体列表'],
+    ['en', /After you confirm the connection plan.*creates one Agent/, 'Go to Agents'],
+  ] as const)('explains first-time creation and routes reconnection to existing Agents in %s', (language, createsAgent, agentsLink) => {
+    renderPage(language);
+    expect(screen.getByText(createsAgent)).toBeVisible();
+    expect(screen.getByRole('link', { name: agentsLink })).toHaveAttribute('href', '/agents');
   });
   it('shows a copy failure with the full text available for manual selection',async()=>{
     vi.mocked(navigator.clipboard.writeText).mockRejectedValue(new Error('denied'));

@@ -1,4 +1,4 @@
-import { homedir } from 'node:os';
+import { defaultAgentWikiHome } from '../home.js';
 import { GeneratedKnowledgeStoreCore, type GeneratedPublishManifest, type GeneratedPublishSet, type ValidatedGeneratedPublishSet } from './generated-store-core.js';
 import type { GeneratedKnowledgeDocument } from './base-analyzer.js';
 
@@ -19,7 +19,7 @@ export class GeneratedKnowledgeStore {
   private readonly core: GeneratedKnowledgeStoreCore;
 
   constructor(productionCaps: GeneratedKnowledgeStoreCaps = {}) {
-    this.core = new GeneratedKnowledgeStoreCore({ home: homedir(), ...caps(productionCaps) });
+    this.core = new GeneratedKnowledgeStoreCore({ home: defaultAgentWikiHome(), ...caps(productionCaps) });
   }
 
   writeBase(sourceKey: string, snapshotHash: string, documents: GeneratedKnowledgeDocument[]): Promise<void> { return this.core.writeBase(sourceKey, snapshotHash, documents); }

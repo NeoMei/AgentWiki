@@ -25,6 +25,7 @@ const ERROR_CODE_MAP: Record<string, { status: HttpStatus; message: string }> = 
   AUTH_INVALID_STATE: { status: HttpStatus.CONFLICT, message: 'Authentication state does not allow this operation' },
   AUTH_SCOPE_REQUIRED: { status: HttpStatus.FORBIDDEN, message: 'Required scope is missing' },
   HUMAN_AUTH_REQUIRED: { status: HttpStatus.FORBIDDEN, message: 'This operation requires a human account' },
+  PERSONAL_TOKEN_LEGACY: { status: HttpStatus.CONFLICT, message: 'This personal access token predates retrieval support' },
   LOCAL_SYNC_CODE_INVALID: { status: HttpStatus.UNAUTHORIZED, message: 'Local sync installation code is invalid or expired' },
   LOCAL_SYNC_CODE_EXPIRED: { status: HttpStatus.UNAUTHORIZED, message: 'Local sync installation code has expired' },
   LOCAL_SYNC_VERSION_UNSUPPORTED: { status: HttpStatus.CONFLICT, message: 'Local sync plugin version is unsupported' },
@@ -89,6 +90,7 @@ const ERROR_CODE_MAP: Record<string, { status: HttpStatus; message: string }> = 
   FOLDER_CYCLE: { status: HttpStatus.CONFLICT, message: 'Folder move would create a cycle' },
   FOLDER_DEPTH_LIMIT: { status: HttpStatus.BAD_REQUEST, message: 'Folder depth limit exceeded' },
   FOLDER_COUNT_LIMIT: { status: HttpStatus.BAD_REQUEST, message: 'Folder count limit exceeded' },
+  CONTENT_TREE_BODY_LIMIT: { status: HttpStatus.CONFLICT, message: 'Space body limit exceeded' },
   FOLDER_MUTATION_LIMIT: { status: HttpStatus.BAD_REQUEST, message: 'Folder mutation limit exceeded' },
   FOLDER_PATH_TOO_LONG: { status: HttpStatus.BAD_REQUEST, message: 'Folder path is too long' },
   CONTENT_TREE_CONFLICT: { status: HttpStatus.CONFLICT, message: 'Content tree changed; reload before retrying' },
@@ -128,6 +130,12 @@ const ERROR_CODE_MAP: Record<string, { status: HttpStatus; message: string }> = 
   COLLABORATION_REVIEWER_DENIED: { status: HttpStatus.FORBIDDEN, message: 'The human member is not an allowed reviewer' },
   COLLABORATION_REVIEW_TERMINATE_DENIED: { status: HttpStatus.FORBIDDEN, message: 'This review gate cannot terminate the run' },
   COLLABORATION_IDEMPOTENCY_MISMATCH: { status: HttpStatus.CONFLICT, message: 'Idempotency key was reused for another collaboration action' },
+  QUOTA_SPACE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Space count limit reached for your current plan' },
+  QUOTA_PAGE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Page count limit reached for your current plan' },
+  QUOTA_AGENT_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Agent credential limit reached for your current plan' },
+  QUOTA_STORAGE_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'Attachment storage limit reached for your current plan' },
+  QUOTA_FILE_SIZE_EXCEEDED: { status: HttpStatus.PAYLOAD_TOO_LARGE, message: 'Attachment file size exceeds your current plan limit' },
+  QUOTA_HISTORY_LIMIT_EXCEEDED: { status: HttpStatus.FORBIDDEN, message: 'This historical version is outside your current plan retention window' },
 };
 
 function errorNameFor(status: HttpStatus): string {

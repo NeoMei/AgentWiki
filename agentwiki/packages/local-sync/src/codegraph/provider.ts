@@ -1,7 +1,7 @@
 import { access, realpath, stat } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { homedir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
+import { defaultAgentWikiHome } from '../home.js';
 import { OnboardingError, type OnboardingFailureCode } from '../onboarding/errors.js';
 import { LocalScanPlanSchema, type CodeGraphCapabilities, type CodeGraphSourcePlan, type LocalScanPlan } from './contracts.js';
 import { ExecFileCodeGraphCommandRunner, type CodeGraphCommandRunner } from './command-runner.js';
@@ -266,7 +266,7 @@ function diagnosisSource(status: NormalizedStatus): CodeGraphDiagnosis['source']
 export function createCodeGraphProvider(options: CodeGraphProviderOptions = {}): CodeGraphProvider {
   const runner = options.runner ?? new ExecFileCodeGraphCommandRunner();
   const environment = options.environment ?? process.env;
-  const home = options.home ?? homedir();
+  const home = options.home ?? defaultAgentWikiHome(environment);
   const snapshotStore = options.snapshotStore ?? new CodeSnapshotStore({ home });
   const now = options.now ?? (() => new Date());
   const run = (command: string, args: string[]) => runner.run(command, args, {

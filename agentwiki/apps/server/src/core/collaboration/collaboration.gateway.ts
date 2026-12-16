@@ -1,11 +1,13 @@
 import { WebSocketGateway, WebSocketServer, OnGatewayConnection, OnGatewayDisconnect, SubscribeMessage, MessageBody, ConnectedSocket } from '@nestjs/websockets';
 import { OnModuleInit, OnModuleDestroy } from '@nestjs/common';
 import { Server, Socket } from 'socket.io';
+import { exceedsPageContentLimit, PAGE_CONTENT_JSON_MAX_BYTES } from '@agentwiki/shared';
 import { JwtService } from '@nestjs/jwt';
 import { Logger } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { RedisService } from '../../database/redis.service';
 import { AuthService } from '../auth/auth.service';
+import { fingerprintNativeJwt } from '../auth/unihub/unihub-native-session.service';
 import { AuthorizationService, type Principal } from '../authorization/authorization.service';
 import { COLLABORATION_RUN_CHANNEL } from '../../collaboration-workflows/collaboration-events.service';
 import { CollaborationRunAccessService } from './collaboration-run-access.service';
@@ -17,7 +19,6 @@ const SOCKET_ORIGINS = (process.env.CORS_ORIGINS || 'http://localhost:5173,http:
   .map((origin) => origin.trim())
   .filter(Boolean);
 const MAX_PAGE_ROOMS_PER_SOCKET = 10;
-const MAX_PAGE_CONTENT_LENGTH = 200_000;
 const MAX_SOCKETS_PER_USER = 20;
 const ROOM_AUTHORIZATION_LEASE_MS = 1_000;
 
@@ -38,7 +39,7 @@ interface CursorPosition {
     origin: SOCKET_ORIGINS,
     credentials: true,
   },
-  maxHttpBufferSize: 256 * 1024,
+  maxHttpBufferSize: PAGE_CONTENT_JSON_MAX_BYTES,
   namespace: '/collaboration',
 })
 export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisconnect, OnModuleInit, OnModuleDestroy {
@@ -50,6 +51,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   private unsubscribeTaskboard: (() => void) | null = null;
   private activeUsers = new Map<string, Map<string, CursorPosition>>();
   private userSockets = new Map<string, Set<string>>();
+  private readonly revocableSockets = new Map<string, Socket>();
+  private readonly pageContentOrder = new WeakMap<Socket, Map<string, { received: number; sent: number }>>();
   private roomAuthorizationCheckedAt = new Map<string, number>();
   private assistRelayChains = new Map<string, Promise<void>>();
   private roomPruneInFlight = new Map<string, Promise<void>>();
@@ -104,13 +107,13 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
         try {
           const message = JSON.parse(raw) as { spaceId?: unknown; boardId?: unknown; eventSequence?: unknown };
           if (!this.validRunId(message.spaceId) || !Number.isSafeInteger(message.eventSequence)) return;
-          this.server
-            .to('taskboard:space:' + String(message.spaceId))
-            .emit('taskboardChanged', {
-              spaceId: message.spaceId,
-              boardId: message.boardId ?? null,
-              eventSequence: Number(message.eventSequence),
-            });
+          void this.relayTaskboardHint({
+            spaceId: message.spaceId,
+            boardId: message.boardId ?? null,
+            eventSequence: Number(message.eventSequence),
+          }).catch((error: any) => {
+            this.logger.error(`Failed to relay taskboard hint: ${error?.message || error}`);
+          });
         } catch {
           /* ignore malformed board hints */
         }
@@ -138,13 +141,19 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   private async authenticateConnection(client: Socket) {
     const token = String(client.handshake.auth?.token || '');
     try {
-      const payload = this.jwtService.verify(token) as { sub?: string; authVersion?: number; exp?: number };
+      const payload = this.jwtService.verify(token) as {
+        sub?: string; authVersion?: number; exp?: number; unihubSid?: string;
+      };
       const existingSockets = payload.sub ? this.userSockets.get(payload.sub) : undefined;
       if (existingSockets && existingSockets.size >= MAX_SOCKETS_PER_USER) {
         client.disconnect(true);
         return;
       }
-      const principal = payload.sub ? await this.auth.validateJwtUser(payload.sub) : null;
+      const fingerprint = payload.unihubSid === undefined && this.auth.nativeJwtRevocationEnabled
+        ? fingerprintNativeJwt(token)
+        : undefined;
+      const principal = payload.sub ? await this.validateSocketUser(payload.sub, payload.unihubSid, fingerprint) : null;
+      if (!client.connected) return;
       if (
         !principal || principal.mustChangePassword ||
         (payload.authVersion !== undefined && principal.authVersion !== undefined && payload.authVersion !== principal.authVersion)
@@ -154,6 +163,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       client.data.user = principal;
       client.data.socketAuthVersion = payload.authVersion;
       client.data.socketExpiresAt = payload.exp ? payload.exp * 1_000 : undefined;
+      client.data.socketUniHubSid = payload.unihubSid;
+      client.data.socketNativeJwtFingerprint = fingerprint;
       const sockets = this.userSockets.get(principal.userId) || new Set<string>();
       if (sockets.size >= MAX_SOCKETS_PER_USER) {
         client.disconnect(true);
@@ -161,6 +172,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       }
       sockets.add(client.id);
       this.userSockets.set(principal.userId, sockets);
+      if (this.hasRevocableSession(client)) this.revocableSockets.set(client.id, client);
     } catch {
       client.disconnect(true);
       return;
@@ -169,6 +181,8 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
 
   handleDisconnect(client: Socket) {
     this.logger.log(`Client disconnected: ${client.id}`);
+    this.revocableSockets.delete(client.id);
+    this.pageContentOrder.delete(client);
     this.activeUsers.forEach((users, pageId) => {
       if (users.has(client.id)) {
         this.removeClientFromPage(client, pageId);
@@ -325,7 +339,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   ) {
     if (
       !this.validPageId(body?.pageId) || !client.rooms.has(body.pageId) ||
-      typeof body.content !== 'string' || body.content.length > MAX_PAGE_CONTENT_LENGTH ||
+      typeof body.content !== 'string' ||
       !Number.isSafeInteger(body.version) || body.version < 0
     ) return;
     const cachedUserId = (client.data.user as Principal | undefined)?.userId;
@@ -333,6 +347,13 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       client.emit('collaborationError', { code: 'EVENT_RATE_LIMITED' });
       return;
     }
+    if (exceedsPageContentLimit(body.content)) return;
+    const pages = this.pageContentOrder.get(client) ?? new Map();
+    this.pageContentOrder.set(client, pages);
+    const order = pages.get(body.pageId) ?? { received: 0, sent: 0 };
+    pages.set(body.pageId, order);
+    const sequence = ++order.received;
+
     await this.pruneUnauthorizedRoomMembers(body.pageId);
     if (!client.rooms.has(body.pageId)) return;
     if (!await this.hasSocketWriteAccess(client, body.pageId)) {
@@ -341,7 +362,30 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
       client.emit('collaborationError', { code: 'PAGE_WRITE_DENIED' });
       return;
     }
-    client.to(body.pageId).emit('contentUpdated', {
+    const scopedSockets = [...this.revocableSockets.values()]
+      .filter((socket) => socket.id !== client.id && socket.rooms.has(body.pageId));
+    const scopedSender = this.hasRevocableSession(client);
+    if (scopedSender) scopedSockets.push(client);
+
+    let broadcast = client.to(body.pageId);
+    if (scopedSockets.length) {
+      const verified = new Set<string>();
+      await Promise.all(scopedSockets.map(async (socket) => {
+        if (await this.refreshSocketPrincipal(socket)) verified.add(socket.id);
+      }));
+      if (scopedSender && !verified.has(client.id)) return;
+
+      // A socket may have joined while the session checks were running.
+      const excluded = [...this.revocableSockets.values()]
+        .filter((socket) => socket.rooms.has(body.pageId) && !verified.has(socket.id))
+        .map((socket) => socket.id);
+      if (excluded.length) broadcast = broadcast.except(excluded);
+    }
+    if (!client.rooms.has(body.pageId) ||
+        this.pageContentOrder.get(client)?.get(body.pageId) !== order ||
+        sequence <= order.sent) return;
+    order.sent = sequence;
+    broadcast.emit('contentUpdated', {
       content: body.content,
       version: body.version,
       userId: client.id,
@@ -392,6 +436,7 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   private removeClientFromPage(client: Socket, pageId: string) {
+    this.pageContentOrder.get(client)?.delete(pageId);
     const users = this.activeUsers.get(pageId);
     if (!users) return;
     const user = users.get(client.id);
@@ -456,7 +501,9 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
     await this.waitForSocketAuthentication(client);
     const previous = client.data.user as (Principal & { authVersion?: number }) | undefined;
     if (!previous?.userId) return null;
-    const current = await this.auth.validateJwtUser(previous.userId);
+    const current = await this.validateSocketUser(
+      previous.userId, client.data.socketUniHubSid, client.data.socketNativeJwtFingerprint,
+    );
     if (
       !current || current.mustChangePassword ||
       (client.data.socketExpiresAt !== undefined && Date.now() >= client.data.socketExpiresAt) ||
@@ -488,42 +535,15 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
   }
 
   private async performRoomPrune(pageId: string, checkedAt: number) {
-    const sockets = await this.server.in(pageId).fetchSockets();
-    const socketsByUser = new Map<string, Socket[]>();
-    for (const socket of sockets as unknown as Socket[]) {
-      const previous = socket.data.user as (Principal & { authVersion?: number }) | undefined;
-      if (!previous?.userId) {
-        socket.disconnect(true);
-        this.removeClientFromPage(socket, pageId);
-        continue;
-      }
-      const userSockets = socketsByUser.get(previous.userId) || [];
-      userSockets.push(socket);
-      socketsByUser.set(previous.userId, userSockets);
-    }
-
-    for (const [userId, userSockets] of socketsByUser) {
-      const current = await this.auth.validateJwtUser(userId);
-      const eligibleSockets = userSockets.filter((socket) => {
-        const expired = socket.data.socketExpiresAt !== undefined && Date.now() >= socket.data.socketExpiresAt;
-        const versionChanged = current && socket.data.socketAuthVersion !== undefined &&
-          current.authVersion !== socket.data.socketAuthVersion;
-        if (!current || current.mustChangePassword || expired || versionChanged) {
-          socket.disconnect(true);
-          this.removeClientFromPage(socket, pageId);
-          return false;
-        }
-        socket.data.user = current;
-        return true;
-      });
-      if (!current || eligibleSockets.length === 0) continue;
-
+    for await (const { principal, sockets } of this.recheckRoomSessions(
+      pageId, (socket) => this.removeClientFromPage(socket, pageId),
+    )) {
       try {
         await this.authorization.assertPageAccess(
-          current, pageId, ['owner', 'admin', 'editor', 'viewer'], 'pages:read',
+          principal, pageId, ['owner', 'admin', 'editor', 'viewer'], 'pages:read',
         );
       } catch {
-        await Promise.all(eligibleSockets.map(async (socket) => {
+        await Promise.all(sockets.map(async (socket) => {
           await socket.leave(pageId);
           this.removeClientFromPage(socket, pageId);
         }));
@@ -581,42 +601,70 @@ export class CollaborationGateway implements OnGatewayConnection, OnGatewayDisco
 
   private async relayCollaborationRunHint(hint: { spaceId: string; runId: string; eventSequence: number }) {
     const room = `collaboration:run:${hint.runId}`;
+    for await (const { principal, sockets } of this.recheckRoomSessions(room)) {
+      try {
+        await this.runs.getHumanRun(hint.spaceId, hint.runId, principal);
+      } catch {
+        await Promise.all(sockets.map((socket) => socket.leave(room)));
+      }
+    }
+    this.server.to(room).emit('collaborationRunChanged', hint);
+  }
+
+  private async relayTaskboardHint(hint: { spaceId: string; eventSequence: number; boardId: unknown }) {
+    const room = `taskboard:space:${hint.spaceId}`;
     const sockets = await this.server.in(room).fetchSockets();
-    const socketsByUser = new Map<string, Socket[]>();
+    await Promise.all((sockets as unknown as Socket[])
+      .filter((socket) => this.hasRevocableSession(socket))
+      .map((socket) => this.refreshSocketPrincipal(socket)));
+    this.server.to(room).emit('taskboardChanged', hint);
+  }
+
+  private hasRevocableSession(socket: Socket): boolean {
+    return socket.data.socketUniHubSid !== undefined || socket.data.socketNativeJwtFingerprint !== undefined;
+  }
+
+  private validateSocketUser(userId: string, unihubSid?: string, nativeFingerprint?: string) {
+    if (nativeFingerprint !== undefined) return this.auth.validateJwtUser(userId, unihubSid, nativeFingerprint);
+    return unihubSid === undefined
+      ? this.auth.validateJwtUser(userId)
+      : this.auth.validateJwtUser(userId, unihubSid);
+  }
+
+  private async *recheckRoomSessions(room: string, onInvalid?: (socket: Socket) => void) {
+    const sockets = await this.server.in(room).fetchSockets();
+    const sessions = new Map<string, { userId: string; unihubSid?: string; nativeFingerprint?: string; sockets: Socket[] }>();
     for (const socket of sockets as unknown as Socket[]) {
-      const previous = socket.data.user as (Principal & { authVersion?: number }) | undefined;
-      if (!previous?.userId) {
+      const userId = (socket.data.user as Principal | undefined)?.userId;
+      if (!userId) {
         socket.disconnect(true);
+        onInvalid?.(socket);
         continue;
       }
-      const userSockets = socketsByUser.get(previous.userId) || [];
-      userSockets.push(socket);
-      socketsByUser.set(previous.userId, userSockets);
+      const unihubSid = socket.data.socketUniHubSid as string | undefined;
+      const nativeFingerprint = socket.data.socketNativeJwtFingerprint as string | undefined;
+      const key = JSON.stringify([userId, unihubSid, nativeFingerprint]);
+      const session = sessions.get(key) ?? { userId, unihubSid, nativeFingerprint, sockets: [] };
+      session.sockets.push(socket);
+      sessions.set(key, session);
     }
 
-    for (const [userId, userSockets] of socketsByUser) {
-      const current = await this.auth.validateJwtUser(userId);
-      const eligibleSockets = userSockets.filter((socket) => {
+    for (const session of sessions.values()) {
+      const principal = await this.validateSocketUser(session.userId, session.unihubSid, session.nativeFingerprint);
+      const eligibleSockets = session.sockets.filter((socket) => {
         const expired = socket.data.socketExpiresAt !== undefined && Date.now() >= socket.data.socketExpiresAt;
-        const versionChanged = current && socket.data.socketAuthVersion !== undefined &&
-          current.authVersion !== socket.data.socketAuthVersion;
-        if (!current || current.mustChangePassword || expired || versionChanged) {
+        const versionChanged = principal && socket.data.socketAuthVersion !== undefined &&
+          principal.authVersion !== socket.data.socketAuthVersion;
+        if (!principal || principal.mustChangePassword || expired || versionChanged) {
           socket.disconnect(true);
+          onInvalid?.(socket);
           return false;
         }
-        socket.data.user = current;
+        socket.data.user = principal;
         return true;
       });
-      if (!current || eligibleSockets.length === 0) continue;
-
-      try {
-        await this.runs.getHumanRun(hint.spaceId, hint.runId, current);
-      } catch {
-        await Promise.all(eligibleSockets.map((socket) => socket.leave(room)));
-      }
+      if (principal && eligibleSockets.length) yield { principal, sockets: eligibleSockets };
     }
-
-    this.server.to(room).emit('collaborationRunChanged', hint);
   }
 
   private async hasSocketWriteAccess(client: Socket, pageId: string): Promise<boolean> {

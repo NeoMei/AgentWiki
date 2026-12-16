@@ -1,11 +1,13 @@
 import { NativeSelect } from '../../components/NativeSelect';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Copy, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { InstructionCopyButton } from './InstructionCopyButton';
 import { Link } from 'react-router-dom';
 import { getContentTreeRevision } from '../../api/content-tree';
 import { apiErrorMessage } from '../../api/error-message';
 import { ModalDialog } from '../../components/ModalDialog';
 import { useLanguage } from '../../context/LanguageContext';
+import { agentOwnerText } from '../agent/agentOwner';
 import { collaborationApi } from '../collaboration/api';
 import { buildAgentJoinInstructions } from '../collaboration/agentJoinInstructions';
 import type { AgentInstruction, SpaceMemberSummary } from '../collaboration/types';
@@ -35,7 +37,7 @@ export const PageAgentBindingDialog: React.FC<{
   onClose: () => void;
   onSaved: () => void;
 }> = ({ spaceId, scope, capabilities, returnFocusTo, onClose, onSaved }) => {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const canBind = capabilities?.canBindAgent === true;
   const canStart = capabilities?.canStartPageCollaboration === true;
   const [loading, setLoading] = useState(true);
@@ -106,6 +108,9 @@ export const PageAgentBindingDialog: React.FC<{
   const agentNames = useMemo(() => new Map(agents.flatMap((member) => member.agentId && member.agent
     ? [[member.agentId, member.agent.name] as const]
     : [])), [agents]);
+  const agentLabels = useMemo(() => new Map(agents.flatMap((member) => member.agentId && member.agent
+    ? [[member.agentId, `${member.agent.name} · ${agentOwnerText(member.agent.owner, language)}`] as const]
+    : [])), [agents, language]);
   const duplicateAgentNames = useMemo(() => {
     const counts = new Map<string, number>();
     agents.forEach((member) => { if (member.agent?.name) counts.set(member.agent.name, (counts.get(member.agent.name) ?? 0) + 1); });
@@ -282,7 +287,7 @@ export const PageAgentBindingDialog: React.FC<{
             : <p className="break-words font-medium text-gray-900">{page.title ?? page.pageId}</p>}
           <p className="mt-1 break-all font-mono text-xs text-gray-500">{page.pageId}</p>
           <dl className="mt-2 grid min-w-0 grid-cols-1 gap-1 text-xs text-gray-600 sm:grid-cols-3">
-            <div className="min-w-0"><dt className="font-medium">{t('pageTemplate.binding.currentAgent')}</dt><dd className="break-all">{page.agentId ? agentNames.get(page.agentId) ?? page.agentId : t('pageTemplate.binding.unbound')}</dd></div>
+            <div className="min-w-0"><dt className="font-medium">{t('pageTemplate.binding.currentAgent')}</dt><dd className="break-all">{page.agentId ? agentLabels.get(page.agentId) ?? page.agentId : t('pageTemplate.binding.unbound')}</dd></div>
             <div className="min-w-0"><dt className="font-medium">{t('pageTemplate.binding.currentRole')}</dt><dd className="break-all">{page.roleSlotKey ?? t('pageTemplate.binding.unbound')}</dd></div>
             <div className="min-w-0"><dt className="font-medium">{t('pageTemplate.binding.currentVersion')}</dt><dd className="break-all">{page.updatedAt ?? t('pageTemplate.binding.unbound')}</dd></div>
           </dl>
@@ -295,8 +300,8 @@ export const PageAgentBindingDialog: React.FC<{
       </fieldset> : null}
       {result ? <section className="mt-5"><h3 className="text-lg font-semibold">{t('pageTemplate.binding.runStarted')}</h3>
         <p className="mt-1 text-sm text-amber-800">{t('pageTemplate.composite.agentsNeedWake')}</p>
-        <div className="mt-3 space-y-3">{result.instructions.map((instruction) => <article key={instruction.agentId} className="rounded-lg border p-3"><pre className="whitespace-pre-wrap break-words text-xs">{instruction.text}</pre>
-          <button type="button" onClick={() => void navigator.clipboard.writeText(instruction.text)} className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm"><Copy size={14} />{t('common.copy')}</button></article>)}</div>
+        <div className="mt-3 space-y-3">{result.instructions.map((instruction) => <article key={instruction.agentId} className="min-w-0 rounded-lg border border-gray-200 bg-gray-50/50 p-3"><pre className="whitespace-pre-wrap break-words text-xs">{instruction.text}</pre>
+          <InstructionCopyButton text={instruction.text} /></article>)}</div>
         <Link to={`/spaces/${spaceId}/collaboration/runs/${result.runId}`} className="mt-4 inline-flex min-h-10 items-center rounded-lg bg-blue-600 px-4 text-sm font-medium text-white">{t('collaboration.wizard.openRun')}</Link>
       </section> : <>
         {scope.kind === 'folder' ? <fieldset className="mt-4 rounded-[14px] border p-4"><legend className="px-1 text-sm font-medium">{t('pageTemplate.binding.bindingMode')}</legend>
@@ -305,16 +310,16 @@ export const PageAgentBindingDialog: React.FC<{
           {folderBindingMode === 'bulk_replace' ? <label className="mt-4 block text-sm font-medium">{t('pageTemplate.binding.bulkAgent')}
             <NativeSelect aria-label={t('pageTemplate.binding.bulkAgent')} value={agentId} onChange={(event) => { setAgentId(event.target.value); signatureRef.current = null; invalidateRunPreview(); }} className="mt-1 w-full">
               <option value="">{t('pageTemplate.binding.none')}</option>
-              {agents.flatMap((member) => member.agentId && member.agent ? [<option key={member.agentId} value={member.agentId} disabled={!availability.get(member.agentId)}>{member.agent.name}{duplicateAgentNames.has(member.agent.name) ? ` #${member.agentId.slice(0, 8)}` : ''}{availability.get(member.agentId) ? '' : ` — ${member.role === 'reader' ? t('pageTemplate.composite.agentReader') : t('pageTemplate.composite.agentInactive')}`}</option>] : [])}
+              {agents.flatMap((member) => member.agentId && member.agent ? [<option key={member.agentId} value={member.agentId} disabled={!availability.get(member.agentId)}>{member.agent.name}{duplicateAgentNames.has(member.agent.name) ? ` #${member.agentId.slice(0, 8)}` : ''} · {agentOwnerText(member.agent.owner, language)}{availability.get(member.agentId) ? '' : ` — ${member.role === 'reader' ? t('pageTemplate.composite.agentReader') : t('pageTemplate.composite.agentInactive')}`}</option>] : [])}
             </NativeSelect>
           </label> : null}
         </fieldset> : <label className="mt-5 block text-sm font-medium">{t('pageTemplate.binding.primaryAgent')}
           <NativeSelect aria-label={t('pageTemplate.binding.primaryAgent')} value={agentId} onChange={(event) => { setAgentId(event.target.value); signatureRef.current = null; invalidateRunPreview(); }} className="mt-1 w-full">
             <option value="">{t('pageTemplate.binding.none')}</option>
-            {agents.flatMap((member) => member.agentId && member.agent ? [<option key={member.agentId} value={member.agentId} disabled={!availability.get(member.agentId)}>{member.agent.name}{duplicateAgentNames.has(member.agent.name) ? ` #${member.agentId.slice(0, 8)}` : ''}{availability.get(member.agentId) ? '' : ` — ${member.role === 'reader' ? t('pageTemplate.composite.agentReader') : t('pageTemplate.composite.agentInactive')}`}</option>] : [])}
+            {agents.flatMap((member) => member.agentId && member.agent ? [<option key={member.agentId} value={member.agentId} disabled={!availability.get(member.agentId)}>{member.agent.name}{duplicateAgentNames.has(member.agent.name) ? ` #${member.agentId.slice(0, 8)}` : ''} · {agentOwnerText(member.agent.owner, language)}{availability.get(member.agentId) ? '' : ` — ${member.role === 'reader' ? t('pageTemplate.composite.agentReader') : t('pageTemplate.composite.agentInactive')}`}</option>] : [])}
           </NativeSelect>
         </label>}
-        {selectedAgent?.agent ? <p className="mt-2 text-sm text-gray-500">{selectedAgent.agent.name} · {selectedAgent.agent.connected ? t('pageTemplate.binding.connected') : t('pageTemplate.binding.notConnected')}</p> : null}
+        {selectedAgent?.agent ? <p className="mt-2 break-words text-sm text-gray-500">{selectedAgent.agent.name} · {agentOwnerText(selectedAgent.agent.owner, language)} · {selectedAgent.agent.connected ? t('pageTemplate.binding.connected') : t('pageTemplate.binding.notConnected')}</p> : null}
         <label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={startNow} disabled={!canStart || !canBind || (scope.kind === 'page' ? !agentId : !hasFolderPageScope || (folderBindingMode === 'bulk_replace' && !agentId))} onChange={(event) => { setStartNow(canStart && canBind && event.target.checked); signatureRef.current = null; invalidateRunPreview(); }} />{t('pageTemplate.binding.startNow')}</label>
         {!canStart ? <p className="mt-2 text-sm text-amber-800">{t('pageTemplate.binding.startUnavailable')}</p> : null}
         {!canBind ? <p className="mt-2 text-sm text-amber-800">{t('pageTemplate.binding.saveUnavailable')}</p> : null}

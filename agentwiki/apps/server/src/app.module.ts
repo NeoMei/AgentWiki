@@ -14,6 +14,7 @@ import { CollaborationModule } from './core/collaboration/collaboration.module';
 import { AuthorizationModule } from './core/authorization/authorization.module';
 import { KnowledgeGraphModule } from './knowledge-graph/knowledge-graph.module';
 import { AssistModule } from './assist/assist.module';
+import { UniHubBillingModule } from './billing/unihub-billing.module';
 import { PlatformAdminModule } from './platform-admin/platform-admin.module';
 import { OnboardModule } from './onboard/onboard.module';
 import { ObsidianModule } from './integrations/obsidian/obsidian.module';
@@ -44,6 +45,7 @@ import { ProjectTaskboardModule } from './project-taskboard/project-taskboard.mo
     ReviewModule,
     McpModule,
     AuthModule,
+    UniHubBillingModule,
     UserModule,
     WorkspaceModule,
     SpaceModule,

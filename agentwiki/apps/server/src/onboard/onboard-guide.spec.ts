@@ -1,37 +1,70 @@
 import { BadRequestException } from '@nestjs/common';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CURRENT_LOCAL_SYNC_VERSION } from '../core/local-sync-version';
 import { OnboardController } from './onboard.controller';
-import { execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, statSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
 
 describe('public Agent connection guide', () => {
-  it('provides an executable WorkBuddy cache bootstrap before any package startup', () => {
-    const guide = new OnboardController({} as any, {} as any).getRuntime('workbuddy');
-    const bootstrap = guide.match(/^node -e "(.+)"$/m)?.[1];
-    expect(bootstrap).toBeDefined();
-    const root = mkdtempSync(join(tmpdir(), 'agentwiki-api-guide-test-'));
+  it('runs the guide installer once and returns the same launch paths when npm is unavailable', () => {
+    const controller = new OnboardController({} as any, {} as any);
+    const source = controller.getRuntime('codex').match(/\x60\x60\x60js\n([\s\S]+?)\n\x60\x60\x60/)?.[1];
+    expect(source).toBeDefined();
+    const home = mkdtempSync(join(tmpdir(), 'agentwiki runtime '));
     try {
-      const result = JSON.parse(execFileSync(process.execPath, ['-e', bootstrap!], {
-        encoding: 'utf8', env: { ...process.env, TMPDIR: root, TMP: root, TEMP: root },
+      const script = join(home, 'prepare.cjs');
+      const npm = join(home, 'npm-cli.js');
+      const log = join(home, 'install.log');
+      writeFileSync(script, source!);
+      writeFileSync(npm, `
+        const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs');
+        const { join } = require('node:path');
+        const args = process.argv.slice(2);
+        if (args[0] === '--version') {
+          console.log('11.0.0');
+          process.exit(0);
+        }
+        const [command, prefixFlag, prefix, spec] = args;
+        if (command !== 'install' || prefixFlag !== '--prefix') process.exit(1);
+        const [name, version] = spec.split(/@(?=[^@]+$)/);
+        appendFileSync(${JSON.stringify(log)}, spec + '\\n');
+        const pkg = join(prefix, 'node_modules', name);
+        mkdirSync(join(pkg, 'dist'), { recursive: true });
+        writeFileSync(join(pkg, 'package.json'), JSON.stringify({ name, version }));
+        writeFileSync(join(pkg, 'dist', 'cli.js'), '');
+      `);
+      const run = (npmPath: string) => JSON.parse(execFileSync(process.execPath, [script, npmPath], {
+        encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home },
       }));
-      expect(dirname(result.npmCache)).toBe(root);
-      expect(result.node).toBe(process.execPath);
-      if (process.platform !== 'win32') expect(statSync(result.npmCache).mode & 0o777).toBe(0o700);
-      expect(guide).not.toContain('onboard start');
+      const first = run(npm);
+      const second = run(join(home, 'missing', 'npm-cli.js'));
+      expect(second).toEqual(first);
+      expect(first.version).toBe(CURRENT_LOCAL_SYNC_VERSION);
+      expect(first.cliPath).toBe(join(home, '.agentwiki', 'runtime', `local-sync-${CURRENT_LOCAL_SYNC_VERSION}`,
+        'node_modules', '@neomei', 'agentwiki-local-sync', 'dist', 'cli.js'));
+      expect(readFileSync(log, 'utf8')).toBe(`@neomei/agentwiki-local-sync@${CURRENT_LOCAL_SYNC_VERSION}\n`);
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(home, { recursive: true, force: true });
     }
   });
 
-  it.each(['0.13.4', '0.13.5'])('pins WorkBuddy runtime preparation to the requested %s installation version', (packageVersion) => {
+  it('prepares WorkBuddy for a local runtime before onboarding', () => {
+    const guide = new OnboardController({} as any, {} as any).getRuntime('workbuddy');
+    expect(guide).not.toMatch(/^npx /m);
+    expect(guide).not.toContain('--cache');
+    expect(guide).toContain('.agentwiki/runtime');
+    expect(guide).toContain('reuses a valid copy');
+    expect(guide).not.toContain('onboard start');
+    expect(guide).toContain('Node.js 24 or 26');
+  });
+
+  it.each(['0.13.4', '0.13.6', '0.13.7', '0.13.8'])('pins WorkBuddy runtime preparation to the requested %s installation version', (packageVersion) => {
     const controller = new OnboardController({} as any, {} as any);
     const guide = Reflect.apply(controller.getRuntime, controller, ['workbuddy', packageVersion]);
-    const runners = guide.split('\n').filter((line: string) => line.startsWith('npx '));
-    expect(runners).toEqual([`npx --cache '<absolute-npm-cache>' --yes @neomei/agentwiki-local-sync@${packageVersion}`]);
+    expect(guide).toContain(`@neomei/agentwiki-local-sync@${packageVersion}`);
     expect(guide).toContain(`Package version: ${packageVersion}`);
-    expect(guide).not.toContain(`@neomei/agentwiki-local-sync@${packageVersion === '0.13.4' ? '0.13.5' : '0.13.4'}`);
+    expect(guide).not.toContain(`@neomei/agentwiki-local-sync@${packageVersion === '0.13.4' ? '0.13.6' : '0.13.4'}`);
   });
 
   it('defaults only an omitted runtime package version to the current release', () => {
@@ -40,7 +73,7 @@ describe('public Agent connection guide', () => {
     expect(guide).toContain(`Package version: ${CURRENT_LOCAL_SYNC_VERSION}`);
   });
 
-  it.each(['', 'latest', '0.13.6', '0.13.4;echo unsafe', ['0.13.4', '0.13.5'], null])('rejects an unsupported or ambiguous runtime version %j before generating a runner', (packageVersion) => {
+  it.each(['', 'latest', '0.13.9', '0.13.4;echo unsafe', ['0.13.4', '0.13.6'], null])('rejects an unsupported or ambiguous runtime version %j before generating a runner', (packageVersion) => {
     const controller = new OnboardController({} as any, {} as any);
     for (const client of ['workbuddy', 'generic', 'codex']) {
       expect(() => Reflect.apply(controller.getRuntime, controller, [client, packageVersion])).toThrow(BadRequestException);
@@ -50,7 +83,7 @@ describe('public Agent connection guide', () => {
   it.each(['generic', 'codex', 'claude', 'opencode'])('does not execute another host\'s runtime preparation for %s', (client) => {
     const controller = new OnboardController({} as any, {} as any);
     const runtime = controller.getRuntime(client);
-    expect(runtime).not.toMatch(/workbuddy|--cache|mkdtempSync/i);
+    expect(runtime).not.toMatch(/workbuddy|--cache/i);
     expect(runtime).toContain('Node.js 24 or 26');
     expect(controller.getMarkdown()).not.toMatch(/^node -e|^npx --cache/m);
   });
@@ -62,8 +95,10 @@ describe('public Agent connection guide', () => {
   it('advertises bounded version-pinned steps, explicit confirmation, and actual host-read verification', () => {
     const controller = new OnboardController({} as any, {} as any);
     const guide = controller.getMarkdown();
-    expect(guide).toContain("@neomei/agentwiki-local-sync@0.13.5 onboard start --server 'https://agentwiki.quukk.com/api' --client <host-client> --protocol json");
-    expect(guide).toContain('/onboard/runtime?client=<host-client>&packageVersion=0.13.5');
+    expect(guide).toContain("<nodePath> <cliPath> onboard start --server 'https://agentwiki.quukk.com/api' --client <host-client> --protocol json");
+    expect(guide.match(/^<nodePath> <cliPath> onboard /gm)).toHaveLength(4);
+    expect(guide).not.toMatch(/^npx /m);
+    expect(guide).toContain('/onboard/runtime?client=<host-client>&packageVersion=0.13.8');
     expect(guide).toContain('--client workbuddy');
     expect(guide).toContain('Node.js 24 或 26');
     expect(guide).toContain('browserOpened:false');
@@ -112,6 +147,8 @@ describe('public Agent connection guide', () => {
     expect(guide).toContain('Top-level fields describe historical installation, not the current identity or connection');
     expect(guide).toMatch(/wiki_list_spaces.*当前空间权限.*wiki_get_page.*已知页面.*标题和内容/);
     expect(guide).toMatch(/wiki_list_spaces.*current Space access.*wiki_get_page.*known page.*title and contents/);
+    expect(guide).toMatch(/wiki_get_writing_schema\(\{\}\).*写作/);
+    expect(guide).toMatch(/wiki_get_writing_schema\(\{\}\).*authoring/);
     expect(guide).not.toContain('wiki_identity');
   });
 });

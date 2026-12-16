@@ -1,4 +1,4 @@
-import { LOCAL_SYNC_PACKAGE_NAME, LOCAL_SYNC_VERSION } from '../../config/localSync';
+import { LOCAL_SYNC_VERSION } from '../../config/localSync';
 
 export type OnboardClient = 'generic' | 'codex' | 'claude' | 'opencode' | 'workbuddy';
 export const ONBOARD_CLIENTS = [
@@ -9,36 +9,25 @@ export const ONBOARD_CLIENTS = [
   { id: 'workbuddy', label: 'WorkBuddy' },
 ] as const;
 
-const WORKBUDDY_CACHE_BOOTSTRAP = `node -e "const fs=require('node:fs'),os=require('node:os'),path=require('node:path');if(![24,26].includes(Number(process.versions.node.split('.')[0])))throw new Error('Use Node.js 24 or 26 in this host');const cache=fs.mkdtempSync(path.join(os.tmpdir(),'agentwiki-npx-'));if(process.platform!=='win32')fs.chmodSync(cache,0o700);console.log(JSON.stringify({node:process.execPath,nodeVersion:process.version,npmCache:cache}));"`;
-
 export function buildOnboardPrompt(zh: boolean, client: OnboardClient, serverUrl: string): string {
-  const runner = `npx${client === 'workbuddy' ? " --cache '<absolute-npm-cache>'" : ''} --yes ${LOCAL_SYNC_PACKAGE_NAME}@${LOCAL_SYNC_VERSION}`;
-  const workBuddyRunner = `npx --cache '<absolute-npm-cache>' --yes ${LOCAL_SYNC_PACKAGE_NAME}@${LOCAL_SYNC_VERSION}`;
+  const runner = '<nodePath> <cliPath>';
   const actualClient = client === 'generic' ? '<actual-client>' : client;
-  const runtimeUrl = `${serverUrl.replace(/\/+$/, '')}/onboard/runtime?client=<actual-client>`;
+  const runtimeUrl = `${serverUrl.replace(/\/+$/, '')}/onboard/runtime?client=${actualClient}&packageVersion=${LOCAL_SYNC_VERSION}`;
   const hostPreparation = client === 'generic' ? (zh
-    ? `首先根据客户端元数据和当前工具执行环境识别实际宿主；不得根据提示词中的客户端名称或已有 Agent 显示名猜测。已知宿主使用准确标识 codex、claude、opencode 或 workbuddy；确认是其他支持本地 stdio MCP 的宿主才使用 generic。无法识别时先让我说明客户端，不得猜成任何已知宿主。将下文全部 <actual-client> 替换为该标识。在首次 npx 前读取 ${runtimeUrl} 返回的纯文本运行时准备指引并完整执行；如果指引要求专用 runner，将后文每条命令的完整前缀 \`${runner}\`（从 npx 到固定包名和版本）替换为准备好的 runner，并保留后面的 onboard 子命令和参数；不要只替换 npx，以免重复包参数。后续始终复用同一 runner。无法取得指引时先解决读取问题，不得跳过准备。`
-    : `First identify the actual host from client metadata and the current tool execution environment; do not infer it from client names in this prompt or an existing Agent display name. Use the exact identifier codex, claude, opencode, or workbuddy for a known host; use generic only after identifying a different host with local stdio MCP support. If the host cannot be identified, ask me which client is running instead of guessing a known host. Replace every <actual-client> below with that identifier. Before the first npx invocation, read the plain-text runtime preparation instructions from ${runtimeUrl} and complete them. If they require a prepared runner, replace the entire prefix \`${runner}\` (from npx through the pinned package name and version) in every command below with that runner, preserving the onboard subcommand and arguments. Do not replace only npx, which would duplicate the package arguments. Reuse that runner throughout. If the instructions cannot be retrieved, resolve that problem before continuing; do not skip preparation.`)
+    ? '首先根据客户端元数据和当前工具执行环境识别实际宿主；不得根据提示词中的客户端名称或已有 Agent 显示名猜测。已知宿主使用准确标识 codex、claude、opencode 或 workbuddy；确认是其他支持本地 stdio MCP 的宿主才使用 generic。无法识别时先让我说明客户端。将下文全部 <actual-client> 替换为该标识。'
+    : 'First identify the actual host from client metadata and the current tool execution environment. Use codex, claude, opencode, or workbuddy for a known host and generic for another local stdio MCP host. If the host cannot be identified, ask me which client is running. Replace every <actual-client> below with that identifier.')
     : (zh ? `先根据客户端元数据和当前工具执行环境确认实际宿主为 ${client}；不得根据本提示或已有 Agent 显示名猜测。若不匹配，先获取实际宿主对应的接入提示词。` : `First confirm from client metadata and the current tool execution environment that the actual host is ${client}; do not infer it from this prompt or an existing Agent display name. If it differs, obtain the connection instructions for the actual host before continuing.`);
-  const preparation = client === 'workbuddy' ? (zh
-    ? `\nWorkBuddy 启动准备：必须在首次 npx 前完成。先在当前宿主的工具执行环境定位或安装 Node.js 24 或 26 及其配套 npm/npx；单独终端中的版本不能证明 WorkBuddy 的版本，托管 Node.js 22 不受支持。将下面的 node 替换为该 Node 的绝对路径并安全引用，执行后核对输出的 node 与 nodeVersion：
-\`\`\`sh
-${WORKBUDDY_CACHE_BOOTSTRAP}
-\`\`\`
-这是系统 os.tmpdir() 下随机创建的私有 npm 缓存，POSIX 权限 0700；Windows 使用当前用户系统 Temp 的 ACL。持久保存返回的绝对 npmCache 路径、Node/npx 绝对路径与精确包版本。所有后续调用都必须在当前宿主内将该 Node 所在目录放在子进程 PATH 首位，并把命令开头的 npx 替换为同一安装的绝对 npx 路径，避免包的子进程回到托管 Node.js 22；使用参数数组或按当前 shell 安全引用（PowerShell 调用带引号的可执行路径需要 &）。把 <absolute-npm-cache> 替换为保存的 npmCache；start、status、continue 和带 --reply-file 的 continue 始终复用同一个 runner：\`${workBuddyRunner}\`，--cache 必须在包名之前。
-缓存只保存可丢弃的 npm 文件；session、回复文件和凭据仍放在各自正常的持久目录，绝不放入缓存。每次复用（包括长期恢复会话）前确认缓存仍位于系统 os.tmpdir() 下、属于当前用户且是真实目录而非符号链接，POSIX 权限0700，Windows 仍受当前用户 Temp ACL 保护。缓存缺失、被替换或权限变化时，不 chmod、不接管不明旧缓存；按同一规则新建私有缓存、更新保存的路径并重新下载同一精确版本，保留原 sessionId 与会话文件。不要修改 NODE_OPTIONS、关闭安全保护或删除旧 npm 缓存。完成以上准备后执行：\n`
-    : `\nWorkBuddy startup preparation: complete this before the first npx invocation. In this host's tool execution environment, locate or install Node.js 24 or 26 and its accompanying npm/npx. A version in a separate terminal does not establish WorkBuddy's runtime; managed Node.js 22 is unsupported. Replace node below with that Node executable's safely quoted absolute path, run it, and verify the returned node and nodeVersion:
-\`\`\`sh
-${WORKBUDDY_CACHE_BOOTSTRAP}
-\`\`\`
-This creates a random private npm cache under the system os.tmpdir(), with POSIX mode 0700; Windows uses the current user's system Temp ACL. Persist the absolute npmCache path, absolute Node/npx paths, and exact package version. For every invocation in this host, prepend that Node directory to the child process PATH and replace the leading npx with the absolute npx from the same installation so package subprocesses cannot fall back to managed Node.js 22. Use an argument array or safe native-shell quoting (PowerShell needs & before a quoted executable path). Replace <absolute-npm-cache> with the saved npmCache. Reuse the same runner for start, status, continue, and continue with --reply-file: \`${workBuddyRunner}\`; --cache must precede the package name.
-The cache holds disposable npm files only. Keep sessions, reply files, and credentials in their normal persistent locations, never inside this cache. Before every reuse, including a later session resume, verify that it is still under the system os.tmpdir() and is a real directory owned by the current user, not a symlink, with POSIX mode 0700 or the current user's Temp ACL on Windows. If it is missing, replaced, or has changed permissions, do not chmod or take over an unknown old cache: create a new private cache by the same rule, update the saved path, and reinstall the same exact package version while preserving sessionId and session files. Do not change NODE_OPTIONS, disable security protections, or delete the old npm cache. After this preparation, run:\n`) : '';
+  const preparation = zh
+    ? `开始前读取 ${runtimeUrl} 的运行时准备指引。在当前宿主安装或复用 ~/.agentwiki/runtime 中的固定版本。把输出中的 nodePath 和 cliPath 作为以下每条命令最前面的两个独立路径参数，安全引用。同一份运行时用于接入和以后的 MCP 启动。若无法取得指引，先解决读取问题。`
+    : `Before starting, read the runtime guide at ${runtimeUrl}. In this host, install or reuse the pinned version under ~/.agentwiki/runtime. Use the returned nodePath and cliPath as the first two separately quoted arguments in every command below. Onboarding and MCP startup use the same runtime. If you cannot retrieve the guide, resolve that before continuing.`;
   const serverArgument = `'${serverUrl.replace(/'/g, "'\\''")}'`;
   const start = `${runner} onboard start --server ${serverArgument} --client ${actualClient} --protocol json`;
   const status = `${runner} onboard status --session <sessionId> --protocol json`;
   const advance = `${runner} onboard continue --session <sessionId> --protocol json`;
   const reply = `${runner} onboard continue --session <sessionId> --reply-file <absolute-json-file> --protocol json`;
   return zh ? `请帮我完成 AgentWiki 接入，并在当前客户端实际读取一篇已知页面来验证。
+
+如果我要求重连已有智能体，请先打开 AgentWiki 中该智能体原有的详情页，在「访问权限」生成新的安装指令，再用该指令完成重连。以下步骤用于首次接入。
 
 1. ${hostPreparation} 当前客户端需支持本地 stdio MCP；本机需要 Node.js 24 或 26。每条接入命令结束后读取一个 JSON 对象，立即保存 sessionId；后续始终使用同一个 sessionId。完成下方适用的启动准备后再执行启动命令；环境预检失败时，按返回的修复指引处理后再继续。首次安装依赖可能需要几分钟；工具等待超时先查看原命令结果，不要并行重复启动。
 ${preparation}
@@ -72,8 +61,12 @@ ${reply}
 
 7. completed 只表示配置流程结束。分别报告 connectionStatus、gatewayVerification、clientReloadRequired、knowledgeImport 和 hostVerification，并按响应中的 configurationMode、configPath 与 hostActivationSteps 继续。实际采用 generic 时，manual-import 只导出标准 stdio MCP 配置：将其中 agentwiki 的 command 和 args 导入当前客户端的 MCP 设置，按该客户端要求适配外层格式，保留已有配置；未知宿主不得改写 Codex 或其他客户端的配置。无法操作设置时展示导出文件位置和当前客户端的导入步骤，等我完成，不得声称已注册。明确提醒我在客户端允许 MCP 和工具调用；这与浏览器里的账号授权是两步。配置后需要重载或重启客户端并新建对话时，说明操作并等待完成，保留同一 sessionId；随后在当前宿主调用 agentwiki MCP 的 onboard_status（空参数）检查 gateway.status、gateway.connection、gateway.clientReloadRequired 和 gateway.recovery；顶层字段是历史安装记录，不用于验证当前身份或连接。再用 wiki_list_spaces 确认当前空间权限。授权完成后若仍看到旧 Agent/Space 或读取被拒绝，先核对当前 MCP 进程返回的 gateway.connection（connectionId、agentId、client）与本次安装结果是否一致；旧版本没有 gateway.connection 时，才核对当前进程和客户端配置参数中的 --connection 值与安装返回的 connectionId；发现旧连接时重载 MCP，不支持重载或仍不生效时完整退出并重启客户端、新建对话后再查。完成连接一致性检查前，不要重复要求我授权。随后调用 wiki_get_page 读取我有权限的一篇已知页面，核对标题和内容。只有这次实际工具调用成功，才能宣告宿主读取验证通过；仅握手或 tools/list 不算。读取失败如实报告并保留同一会话。
 
+8. 宿主读取验证后，立即调用 wiki_get_writing_schema({}) 获取 AgentWiki 的 Markdown 写作规则。起草或更新页面前按返回的版本和示例写内链、外链、标题与块锚点、图片和嵌入。若调用失败，报告写作规则尚未加载。
+
 知识导入可以稍后单独开始，使用 knowledge_* 工具预览并取得我的明确确认。不要为验证连接创建伪文档或上传本地资料。`
     : `Connect this client to AgentWiki, then verify it by actually reading a known page in this host.
+
+To reconnect an existing Agent, open its original details in AgentWiki and generate fresh installation instructions under Access. Follow those instructions to reconnect. Use the steps below for a first connection.
 
 1. ${hostPreparation} This client needs local stdio MCP support and Node.js 24 or 26. Each onboarding command ends with one JSON object. Save sessionId immediately and use that same sessionId throughout. Complete the applicable preparation below before running the start command; if environment preflight fails, follow its repair instructions before continuing. Initial dependency installation may take minutes; inspect the original command after a tool timeout instead of starting another process in parallel.
 ${preparation}
@@ -106,6 +99,8 @@ ${reply}
 6. After a network interruption or error.retryable:true, inspect status and retry continue for the same session. Preserve local state, the original plan and configuration; do not create another Agent/Space or loop on permanent errors. For status:error or error.retryable:false, report code and nextAction and stop dependent steps. cancelled means cancelled.
 
 7. completed only ends configuration. Report connectionStatus, gatewayVerification, clientReloadRequired, knowledgeImport, and hostVerification separately, then follow configurationMode, configPath, and hostActivationSteps in the response. When the actual client uses generic, manual-import only exports standard stdio MCP configuration: import the agentwiki command and args into this client's MCP settings, adapting the outer format as required by the client and preserving existing configuration. Never write Codex or another client's configuration for an unknown host. If you cannot operate settings, show the export path and this client's import steps and wait for me; do not claim the host is registered. Explicitly remind me to allow MCP and tool calls in this client; that is separate from browser account authorization. If activation needs it, explain how to reload or restart the client and start a new conversation, then wait while preserving sessionId. Then call this host's agentwiki MCP onboard_status with empty arguments and inspect gateway.status, gateway.connection, gateway.clientReloadRequired, and gateway.recovery. Top-level fields describe historical installation, not the current identity or connection. Use wiki_list_spaces to check current Space access. If an old Agent/Space remains visible or reading is denied after authorization, first compare gateway.connection (connectionId, agentId, client) returned by the running MCP process with this installation's result. Only when an older version lacks gateway.connection, inspect the --connection values in the running process and client configuration against the installation's connectionId. Reload MCP when the process still uses an old connection; if reload is unavailable or ineffective, fully quit and restart the client, start a new conversation, and check again. Do not repeatedly ask me to authorize before checking that the connection matches. Then use wiki_get_page to read a known page I can access and verify its title and contents. Only this actual successful tool call proves host reading works; a handshake or tools/list does not. Report failed reads honestly and preserve the same session.
+
+8. After verifying host access, immediately call wiki_get_writing_schema({}) to load the AgentWiki Markdown authoring rules. Follow the returned version and examples for internal and external links, heading and block anchors, images, and embeds when drafting or updating pages. Report if the writing schema could not be loaded.
 
 Knowledge import can start later through knowledge_* tools with a preview and my explicit confirmation. Do not create placeholder documents or upload local files to validate connection.`;
 }

@@ -1,6 +1,7 @@
 import { Injectable, ExecutionContext, UnauthorizedException } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { AuthService } from './auth.service';
+import { fingerprintNativeJwt } from './unihub/unihub-native-session.service';
 import { AuditService } from '../security/audit.service';
 
 @Injectable()
@@ -21,14 +22,20 @@ export class CombinedAuthGuard {
       const token = authHeader.substring(7);
       try {
         const payload = this.jwtService.verify(token);
-        const principal = await this.authService.validateJwtUser(payload.sub);
+        const fingerprint = payload.unihubSid === undefined && this.authService.nativeJwtRevocationEnabled
+          ? fingerprintNativeJwt(token)
+          : undefined;
+        const principal = await this.authService.validateJwtUser(payload.sub, payload.unihubSid, fingerprint);
         if (!principal) {
           jwtError = 'Token payload is no longer valid';
         } else if (payload.authVersion !== undefined && principal.authVersion !== undefined && payload.authVersion !== principal.authVersion) {
           jwtError = 'Token version mismatch; please log in again';
         } else {
-          this.assertPasswordChanged(request, principal);
-          request.user = principal;
+          const authenticatedPrincipal = typeof payload.unihubSid === 'string' && payload.unihubSid
+            ? { ...principal, unihubSid: payload.unihubSid }
+            : principal;
+          this.assertPasswordChanged(request, authenticatedPrincipal);
+          request.user = authenticatedPrincipal;
           return true;
         }
       } catch (err: any) {

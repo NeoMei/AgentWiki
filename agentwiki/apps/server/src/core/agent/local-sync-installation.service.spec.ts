@@ -59,7 +59,7 @@ describe('LocalSyncInstallationService', () => {
       key === installationKey ? JSON.stringify(payload) : null
     ));
     agents.getOwned.mockResolvedValue({ id: 'agent-1', status: 'active' });
-    agents.assertCanIssueConnection.mockResolvedValue(undefined);
+    agents.assertCanIssueConnection.mockResolvedValue(0);
     agents.exchangeConnectionIntent.mockResolvedValue({
       id: 'credential-1', grantId: 'grant-1', agentId: 'agent-1', role: 'editor',
       scopes: scopesForAgentAccessRole('editor'), revokedAt: null,
@@ -104,6 +104,7 @@ describe('LocalSyncInstallationService', () => {
       role: 'editor',
       pluginVersion: '0.9.1',
       serverUrl: 'https://wiki.test/api',
+      personalKeyRotation: 0,
     }));
     expect(stored).not.toHaveProperty('code');
     expect(stored).not.toHaveProperty('scopes');
@@ -116,11 +117,11 @@ describe('LocalSyncInstallationService', () => {
     expect(result.instructions).toContain('does not scan or sync');
     expect(result.instructions).not.toContain('agk_');
     expect(agents.assertCanIssueConnection).toHaveBeenCalledWith(
-      'owner-1', 'agent-1', 'space-1', false, 'editor',
+      'owner-1', 'agent-1', 'space-1', false, 'editor', undefined,
     );
   });
 
-  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5'] as const)(
+  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5', '0.13.6', '0.13.7', '0.13.8'] as const)(
     'issues installation instructions and payload for requested supported version %s',
     async (pluginVersion) => {
       const result = await service.create(
@@ -129,8 +130,13 @@ describe('LocalSyncInstallationService', () => {
 
       const stored = JSON.parse(redis.setOnce.mock.calls[0][1]);
       expect(stored.pluginVersion).toBe(pluginVersion);
-      expect(result.instructions).toContain(`@neomei/agentwiki-local-sync@${pluginVersion} onboard`);
-      if (pluginVersion !== '0.13.2' && pluginVersion !== '0.13.3' && pluginVersion !== '0.13.4' && pluginVersion !== '0.13.5') {
+      if (['0.13.6', '0.13.7', '0.13.8'].includes(pluginVersion)) {
+        expect(result.instructions).toContain('<nodePath> <cliPath> onboard');
+        expect(result.instructions).toContain(`packageVersion=${pluginVersion}`);
+      } else {
+        expect(result.instructions).toContain(`@neomei/agentwiki-local-sync@${pluginVersion} onboard`);
+      }
+      if (!['0.13.2', '0.13.3', '0.13.4', '0.13.6', '0.13.7', '0.13.8'].includes(pluginVersion)) {
         expect(result.instructions).toContain('--agent auto');
         expect(result.instructions).not.toContain('--agent generic');
         expect(result.instructions).not.toContain('--agent workbuddy');
@@ -138,36 +144,45 @@ describe('LocalSyncInstallationService', () => {
     },
   );
 
-  it.each(['0.13.2', '0.13.3', '0.13.4', '0.13.5'] as const)('issues generic MCP instructions for %s without depending on another installed client', async (pluginVersion) => {
+  it.each(['0.13.2', '0.13.3', '0.13.4', '0.13.6', '0.13.7', '0.13.8'] as const)('issues generic MCP instructions for %s without depending on another installed client', async (pluginVersion) => {
     const result = await service.create(
       'owner-1', 'agent-1', 'space-1', 'editor', pluginVersion, 'https://wiki.test/api',
     );
 
-    const command = result.instructions.split('\n').find((line) => line.startsWith('npx '));
-    const client = (pluginVersion === '0.13.4' || pluginVersion === '0.13.5') ? '<host-client>' : 'generic';
-    expect(command).toBe(`npx --yes @neomei/agentwiki-local-sync@${pluginVersion} onboard --server https://wiki.test/api --code ${result.code} --protocol ndjson --agent ${client}`);
+    const preinstalled = ['0.13.6', '0.13.7', '0.13.8'].includes(pluginVersion);
+    const runner = preinstalled ? '<nodePath> <cliPath>' : `npx --yes @neomei/agentwiki-local-sync@${pluginVersion}`;
+    const command = result.instructions.split('\n').find((line) => line.startsWith(runner));
+    const client = (pluginVersion === '0.13.4' || preinstalled) ? '<host-client>' : 'generic';
+    expect(command).toBe(`${runner} onboard --server https://wiki.test/api --code ${result.code} --protocol ndjson --agent ${client}`);
     expect(result.instructions).toContain('local stdio MCP');
     expect(result.instructions).toContain('--agent workbuddy');
     expect(result.instructions).toContain('import');
     expect(result.instructions).toContain('MCP/tool permissions');
     expect(result.instructions).toContain('restart');
     expect(result.instructions).toContain('known page');
+    expect(result.instructions).toContain('wiki_get_writing_schema({})');
     expect(result.instructions).toContain('doctor');
     expect(result.instructions).not.toContain('--agent auto');
   });
 
-  it.each(['0.13.4', '0.13.5'] as const)('keeps %s installation bound to the selected Agent and routes runtime preparation before choosing a host command', async (pluginVersion) => {
+  it.each(['0.13.4', '0.13.6', '0.13.7', '0.13.8'] as const)('keeps %s installation bound to the selected Agent and routes runtime preparation before choosing a host command', async (pluginVersion) => {
     const result = await service.create(
       'owner-1', 'agent-1', 'space-1', 'editor', pluginVersion, 'https://wiki.test/api',
     );
     const lines = result.instructions.split('\n');
-    const firstNpxIndex = lines.findIndex((line) => line.startsWith('npx '));
-    expect(lines[firstNpxIndex]).toMatch(/--agent <host-client>$/);
+    const preinstalled = ['0.13.6', '0.13.7', '0.13.8'].includes(pluginVersion);
+    const runner = preinstalled ? '<nodePath> <cliPath>' : 'npx --yes';
+    const commandIndex = lines.findIndex((line) => line.startsWith(runner));
+    expect(lines[commandIndex]).toMatch(/--agent <host-client>$/);
     expect(result.instructions).not.toMatch(/^node -e|^npx --cache/m);
     expect(result.instructions).toContain(`https://wiki.test/api/onboard/runtime?client=<host-client>&packageVersion=${pluginVersion}`);
     expect(result.instructions).toContain('agent-1');
     expect(result.instructions).toContain('space-1');
-    expect(result.instructions.indexOf('/onboard/runtime?')).toBeLessThan(result.instructions.indexOf('npx --yes'));
+    expect(lines.findIndex((line) => line.includes('/onboard/runtime?'))).toBeLessThan(commandIndex);
+    if (preinstalled) {
+      expect(result.instructions).not.toContain('npx');
+      expect(result.instructions).toContain('only when a usable copy of that version is absent');
+    }
   });
 
   it.each(['0.13.2', '0.13.3'] as const)('keeps historical %s command preparation unchanged', async (pluginVersion) => {
@@ -179,7 +194,7 @@ describe('LocalSyncInstallationService', () => {
     expect(result.instructions).toContain('replace --agent generic with --agent workbuddy');
   });
 
-  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5'] as const)(
+  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5', '0.13.6', '0.13.7', '0.13.8'] as const)(
     'keeps supported request %s valid while the deployed default remains 0.9.0',
     async (pluginVersion) => {
       config.get.mockImplementation((key: string) => (
@@ -191,7 +206,9 @@ describe('LocalSyncInstallationService', () => {
       await expect(service.create(
         'owner-1', 'agent-1', 'space-1', 'editor', pluginVersion, 'https://wiki.test/api',
       )).resolves.toEqual(expect.objectContaining({
-        instructions: expect.stringContaining(`@neomei/agentwiki-local-sync@${pluginVersion}`),
+        instructions: expect.stringContaining(['0.13.6', '0.13.7', '0.13.8'].includes(pluginVersion)
+          ? `packageVersion=${pluginVersion}`
+          : `@neomei/agentwiki-local-sync@${pluginVersion}`),
       }));
     },
   );
@@ -203,7 +220,7 @@ describe('LocalSyncInstallationService', () => {
     );
 
     expect(agents.assertCanIssueConnection).toHaveBeenCalledWith(
-      'owner-1', 'agent-1', 'space-1', true, 'editor',
+      'owner-1', 'agent-1', 'space-1', true, 'editor', undefined,
     );
   });
 
@@ -287,6 +304,7 @@ describe('LocalSyncInstallationService', () => {
     expect(agents.exchangeConnectionIntent).toHaveBeenCalledWith({
       ownerId: 'owner-1', agentId: 'agent-1', spaceId: 'space-1', role: 'editor',
       installationId: payload.installationId, rawKey: expect.stringMatching(/^agk_/),
+      personalKeyRotation: 0, expiresAt: new Date(payload.expiresAt),
     });
   });
 
@@ -514,7 +532,7 @@ describe('LocalSyncInstallationService', () => {
     expect(agents.exchangeConnectionIntent).not.toHaveBeenCalled();
   });
 
-  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5'] as const)(
+  it.each(['0.9.0', '0.9.1', '0.10.0', '0.10.1', '0.10.2', '0.11.0', '0.12.0', '0.13.0', '0.13.1', '0.13.2', '0.13.3', '0.13.4', '0.13.5', '0.13.6', '0.13.7', '0.13.8'] as const)(
     'exchanges and replays a supported Local Sync %s installation without changing its version',
     async (pluginVersion) => {
       const versionPayload = { ...payload, pluginVersion };

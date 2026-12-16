@@ -31,7 +31,9 @@ import { interpolateDefaultPageTitle } from './defaultPageTitle';
 import { listPageTemplates } from './pageTemplateApi';
 import type { PageTemplateListResponse, PageTemplateSummary } from './pageTemplateTypes';
 import { TemplateTreePreview } from './TemplateTreePreview';
+import { exceedsPageContentLimit } from '@agentwiki/shared';
 import { truncateValidatorLength } from './validatorLength';
+import { InstructionCopyButton } from './InstructionCopyButton';
 import './template-creation.css';
 
 export interface NewPageCreationTarget {
@@ -80,7 +82,6 @@ type CatalogState =
 const TemplateContentPreview = React.lazy(() => import('./TemplateContentPreview').then((module) => ({ default: module.TemplateContentPreview })));
 
 const PAGE_TITLE_LIMIT = 200;
-const MARKDOWN_IMPORT_MAX_CHARS = 200_000;
 
 const readMarkdownFile = (file: File): Promise<string> => {
   const text = (file as File & { text?: unknown }).text;
@@ -519,9 +520,8 @@ const NewPageDialogSession: React.FC<NewPageDialogProps> = ({
     setError(null);
     try {
       const content = (await readMarkdownFile(file)).replace(/^\uFEFF/u, '');
-      if (content.length > MARKDOWN_IMPORT_MAX_CHARS) {
-        const max = MARKDOWN_IMPORT_MAX_CHARS.toLocaleString(language === 'zh-CN' ? 'zh-CN' : 'en-US');
-        setError(language === 'zh-CN' ? `Markdown 文件超过 ${max} 字符限制。` : `The Markdown file exceeds the ${max} character limit.`);
+      if (exceedsPageContentLimit(content)) {
+        setError(language === 'zh-CN' ? 'Markdown 正文超过 10 MiB 上限。' : 'The Markdown body exceeds the 10 MiB text limit.');
         return;
       }
       const importedTitle = truncateValidatorLength(
@@ -1056,9 +1056,8 @@ const ResultPhase: React.FC<{
   return <section className="mt-6"><h3 className="text-lg font-semibold text-gray-900">{t('pageTemplate.composite.created')}</h3>
     {result.runId ? <><p className="mt-2 text-sm text-gray-700">{t('pageTemplate.composite.runStarted')}</p>
       <p className="mt-2 text-sm text-amber-800">{t('pageTemplate.composite.agentsNeedWake')}</p>
-      <div className="mt-4 space-y-3">{instructions.map((instruction) => <article key={instruction.agentId} className="rounded-lg border p-3">
-        <pre className="whitespace-pre-wrap break-words text-xs">{instruction.text}</pre><button type="button" onClick={() => void navigator.clipboard.writeText(instruction.text)}
-          className="mt-2 inline-flex min-h-10 items-center gap-2 rounded-lg border px-3 text-sm"><Copy size={14} />{t('common.copy')}</button></article>)}</div>
+      <div className="mt-4 space-y-3">{instructions.map((instruction) => <article key={instruction.agentId} className="min-w-0 rounded-lg border border-gray-200 bg-gray-50/50 p-3">
+        <pre className="whitespace-pre-wrap break-words text-xs">{instruction.text}</pre><InstructionCopyButton text={instruction.text} /></article>)}</div>
       <Link to={`/spaces/${spaceId}/collaboration/runs/${result.runId}`} className="mt-4 inline-flex min-h-10 items-center text-sm font-medium text-blue-700 hover:underline">{t('collaboration.wizard.openRun')}</Link></> : null}
     <ErrorNotice message={error} />
     <div className="mt-6 flex justify-end border-t pt-4"><button type="button" onClick={onOpen}

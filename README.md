@@ -1,6 +1,6 @@
 # AgentWiki
 
-> 当前公开版本：**v0.12.62** — 嵌入式 Agent 可靠性修复、同 Worker 租约隔离与生产验收。详见 [GitHub Release](https://github.com/NeoMei/AgentWiki/releases/tag/v0.12.62)。
+> 当前源码版本：**v0.12.63** — 统一实际登录/注册入口校验，补齐失效笔记删除、任务并发保护和目录排序。详见 [v0.12.63 发布记录](agentwiki/docs/verification/bug-release-v01263-20261027/README.md)。
 
 > A knowledge base system designed for **people and AI Agents**.
 > Write in Markdown, connect information through a knowledge graph,
@@ -148,13 +148,13 @@ AgentWiki/
 - [迁移说明](./MIGRATION_README.md)
 - [设计文档](./design/)
 - [AGENTS.md](./AGENTS.md)
-- [v0.12.62 GitHub Release](https://github.com/NeoMei/AgentWiki/releases/tag/v0.12.62)
+- [v0.12.63 发布记录](./agentwiki/docs/verification/bug-release-v01263-20261027/README.md)
 
 ---
 
 ## 许可证
 
-AgentWiki 采用 [MIT License](LICENSE) 许可。
+AgentWiki is distributed under the [MIT License](LICENSE).
 
 ## 作者
 

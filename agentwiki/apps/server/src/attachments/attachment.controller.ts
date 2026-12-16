@@ -3,6 +3,7 @@ import {
   Body,
   Controller,
   Get,
+  Optional,
   Param,
   Post,
   Req,
@@ -19,11 +20,13 @@ import type { Request, Response } from 'express';
 import { CombinedAuthGuard } from '../core/auth/combined-auth.guard';
 import { HumanOnlyGuard } from '../core/auth/human-only.guard';
 import type { Principal } from '../core/authorization/authorization.service';
+import { createSoftThrottleStream, UniHubQuotaService } from '../billing/unihub-quota.service';
 import {
   AttachmentListQueryDto,
   AttachmentRenameConfirmDto,
   AttachmentRenamePreviewDto,
   AttachmentStateDto,
+  ImportPageImagesDto,
 } from './attachment.dto';
 import { AttachmentService } from './attachment.service';
 
@@ -59,6 +62,16 @@ export class SpaceAttachmentController {
   ) {
     if (!file) throw new BadRequestException('Attachment file is required');
     return this.attachments.upload(spaceId, file, req.user as Principal);
+  }
+
+  @Post('import-page-images')
+  @UseGuards(HumanOnlyGuard)
+  importPageImages(
+    @Req() req: Request,
+    @Param('spaceId') spaceId: string,
+    @Body() body: ImportPageImagesDto,
+  ) {
+    return this.attachments.importPageImages(spaceId, body, req.user as Principal);
   }
 
   @Post(':attachmentId/archive')
@@ -109,7 +122,10 @@ export class SpaceAttachmentController {
 @Controller('attachments')
 @UseGuards(CombinedAuthGuard)
 export class AttachmentContentController {
-  constructor(private readonly attachments: AttachmentService) {}
+  constructor(
+    private readonly attachments: AttachmentService,
+    @Optional() private readonly quota?: UniHubQuotaService,
+  ) {}
 
   @Get(':attachmentId/content')
   async getContent(
@@ -117,10 +133,16 @@ export class AttachmentContentController {
     @Param('attachmentId') attachmentId: string,
     @Res({ passthrough: true }) response: Response,
   ) {
+    const principal = req.user as Principal;
     const content = await this.attachments.content(
       attachmentId,
-      req.user as Principal,
+      principal,
     );
+    const stream = content.stream as Readable;
+    if (response.destroyed) {
+      stream.destroy();
+      return;
+    }
     response.setHeader('X-Content-Type-Options', 'nosniff');
     // Browser-private storage is allowed, but every reuse must pass the live
     // permission check above. Separate every supported credential transport.
@@ -131,13 +153,32 @@ export class AttachmentContentController {
     if (req.fresh) {
       // The authorized service opened a file stream. A 304 has no body: close
       // that stream now rather than leaking its file descriptor.
-      (content.stream as Readable).destroy();
+      stream.destroy();
       response.status(304);
       return;
     }
+    const bandwidth = content.spaceId
+      ? await this.quota?.recordAndEvaluateBandwidth(content.spaceId, content.sizeBytes, principal?.userId)
+      : null;
+    let outputStream: Readable = stream;
+    if (bandwidth?.throttled) {
+      response.setHeader('X-AgentWiki-Bandwidth-Throttled', '1');
+      const throttle = createSoftThrottleStream(bandwidth.throttleBytesPerSec);
+      stream.pipe(throttle);
+      stream.once('error', (err) => throttle.destroy(err));
+      outputStream = throttle;
+    }
+    // Nest pipes StreamableFile to the response. Closing the destination
+    // unpipes it, so premature disconnects must also close the source.
+    const closeStream = () => {
+      if (outputStream !== stream) outputStream.destroy();
+      stream.destroy();
+    };
+    response.once('close', closeStream);
+    outputStream.once('close', () => response.off('close', closeStream));
     response.setHeader('Content-Type', content.mimeType);
     response.setHeader('Content-Length', content.sizeBytes.toString(10));
     response.setHeader('Content-Disposition', contentDisposition(content.displayName));
-    return new StreamableFile(content.stream as Readable);
+    return new StreamableFile(outputStream);
   }
 }

@@ -468,6 +468,9 @@ test('Compose forwards onboarding and OpenCode routing configuration to the API'
   );
   assert.match(compose, /ASSIST_OPENCODE_ALLOW_PAID_FALLBACK: \$\{ASSIST_OPENCODE_ALLOW_PAID_FALLBACK:-true\}/);
   assert.match(compose, /OPENROUTER_API_KEY: \$\{OPENROUTER_API_KEY:-\}/);
+  assert.match(compose, /LLM_TEXT_GATEWAY: \$\{LLM_TEXT_GATEWAY:-\}/);
+  assert.match(compose, /LLM_TEXT_MODELS: \$\{LLM_TEXT_MODELS:-\}/);
+  assert.match(compose, /QUUKK_API_KEY: \$\{QUUKK_API_KEY:-\}/);
 });
 
 test('retired external wiki matching keeps active instructions and ignores historical inventory', () => {
@@ -629,27 +632,42 @@ test('local-sync builds and packs without retired modules or public subpaths', a
 
 test('every active local-sync release surface uses the package version', async () => {
   const version = JSON.parse(await read('packages/local-sync/package.json')).version;
-  assert.equal(version, '0.13.5');
+  assert.equal(version, '0.13.8');
   for (const path of [
     '.env.example',
     'README.md',
     'apps/client/src/config/localSync.ts',
-    'apps/client/e2e/local-sync.spec.ts',
     'apps/client/e2e/onboarding-device.spec.ts',
     'apps/server/.env.example',
-    'apps/server/src/onboard/onboard.controller.ts',
+    'apps/server/src/core/local-sync-version.ts',
     'docker-compose.yml',
     'packages/local-sync/README.md',
     'packages/local-sync/src/gateway/entry.ts',
     'packages/local-sync/src/gateway/remote-mcp-bridge.ts',
     'packages/local-sync/src/gateway/server.ts',
-    'packages/local-sync/src/installer/plan.ts',
     'packages/local-sync/src/onboarding/runtime.ts',
     'packages/local-sync/src/onboarding/verifier.ts',
     'scripts/cross-machine-e2e.mjs',
     'scripts/onboarding-e2e.mjs',
   ]) {
     assert.match(await read(path), new RegExp(version.replaceAll('.', '\\.')), `${path} must use ${version}`);
+  }
+  assert.match(
+    await read('packages/local-sync/src/installer/plan.ts'),
+    /export \{ GATEWAY_PACKAGE_NAME, GATEWAY_PACKAGE_VERSION \} from '\.\/package-release\.js'/u,
+    'plan.ts must re-export the pinned version from the single package-release source',
+  );
+});
+
+test('the browser onboarding suites verify the runtime pin from the Local Sync package manifest', async () => {
+  const fixture = await read('apps/client/e2e/fixtures/local-sync-runtime.ts');
+  assert.ok(fixture.includes('packages/local-sync/package.json'));
+  assert.ok(fixture.includes("url.searchParams.set('packageVersion', localSyncPackage.version)"));
+  assert.ok(fixture.includes('expect(guide).toContain(`${localSyncPackage.name}@${localSyncPackage.version}`)'));
+  for (const path of ['apps/client/e2e/local-sync.spec.ts', 'apps/client/e2e/onboarding-guide.spec.ts']) {
+    const source = await read(path);
+    assert.ok(source.includes("from './fixtures/local-sync-runtime'"), `${path} must use the shared manifest pin`);
+    assert.ok(source.includes('await expectPinnedRuntimePreparation(request, apiOrigin)'), `${path} must verify the runtime guide`);
   }
 });
 
@@ -659,7 +677,7 @@ test('the local-sync release remains pinned to its compatible sync protocol rele
   const rootPackage = JSON.parse(await read('package.json'));
   const cleanInstallGate = await read('scripts/verify-local-sync-clean-install.mjs');
 
-  assert.equal(protocolPackage.version, '0.6.1');
+  assert.equal(protocolPackage.version, '0.6.2');
   assert.equal(localSyncPackage.dependencies[protocolPackage.name], '0.6.1');
   assert.doesNotMatch(
     localSyncPackage.dependencies[protocolPackage.name],
@@ -680,8 +698,8 @@ test('every user-facing local-sync surface uses the published npm package name',
     'packages/local-sync/README.md',
     'packages/local-sync/skill/SKILL.md',
     'apps/client/src/config/localSync.ts',
-    'apps/client/e2e/local-sync.spec.ts',
-    'apps/server/src/onboard/onboard.controller.ts',
+    'apps/server/src/onboard/onboard-runtime-guide.ts',
+    'apps/server/src/onboard/onboard-runtime-bootstrap.ts',
   ]) {
     const source = await read(path);
     assert.doesNotMatch(source, /@agentwiki\/local-sync/, `${path} must not use the retired npm scope`);
@@ -691,9 +709,12 @@ test('every user-facing local-sync surface uses the published npm package name',
 
 
 
-test('the onboard controller advertises the pinned 0.13.5 onboarding command', async () => {
+test('the onboard controller advertises the pinned 0.13.8 onboarding command', async () => {
   const source = await read('apps/server/src/onboard/onboard.controller.ts');
-  assert.match(source, /0\.13\.5/, 'onboard controller must reference 0.13.5');
+  const versionSource = await read('apps/server/src/core/local-sync-version.ts');
+  assert.match(versionSource, /CURRENT_LOCAL_SYNC_VERSION = '0\.13\.8'/u);
+  assert.match(source, /const PACKAGE_VERSION = CURRENT_LOCAL_SYNC_VERSION;/u);
+  assert.match(source, /onboardRuntimeGuide\(client, packageVersion\)/u);
   assert.match(source, /onboard start --server/, 'onboard controller must advertise the pinned finite-process onboard command');
   assert.doesNotMatch(source, /connect --server/, 'onboard controller must not advertise the retired connect command');
   assert.doesNotMatch(source, /--orchestrator/, 'onboard controller must not advertise --orchestrator');
@@ -712,12 +733,12 @@ test('application release versions and independent sync versions stay aligned', 
     [appVersion, appVersion, appVersion],
     'application packages must use the same canonical semantic version as the root package',
   );
-  assert.equal(localSyncPackage.version, '0.13.5');
-  assert.equal(syncProtocolPackage.version, '0.6.1');
+  assert.equal(localSyncPackage.version, '0.13.8');
+  assert.equal(syncProtocolPackage.version, '0.6.2');
   assert.equal(rootPackage.scripts['test:e2e:collaboration-db'], 'node --test scripts/collaboration-workflows-db.test.mjs');
   assert.equal(rootPackage.scripts['test:e2e:collaboration'], 'node scripts/collaboration-workflows-e2e.mjs');
-  assert.match(await read('.env.example'), /LOCAL_SYNC_PACKAGE_VERSION=0\.13\.5/u);
-  assert.match(await read('docker-compose.yml'), /LOCAL_SYNC_PACKAGE_VERSION:-0\.13\.5/u);
+  assert.match(await read('.env.example'), /LOCAL_SYNC_PACKAGE_VERSION=0\.13\.8/u);
+  assert.match(await read('docker-compose.yml'), /LOCAL_SYNC_PACKAGE_VERSION:-0\.13\.8/u);
 });
 
 test('the local-sync CLI exposes gateway and onboard commands without connect', async () => {

@@ -13,11 +13,12 @@ import {
 import { RedisService } from '../../database/redis.service';
 import { BusinessException } from '../filters/business-error';
 import {
-  CURRENT_LOCAL_SYNC_VERSION,
   isSupportedLocalSyncVersion,
+  supportsPreinstalledGateway,
   type SupportedLocalSyncVersion,
 } from '../local-sync-version';
 import { AuditService } from '../security/audit.service';
+import type { OnboardingPrincipal } from '../../onboard/onboarding-token.guard';
 import { AgentService } from './agent.service';
 
 interface InstallationPayload {
@@ -29,6 +30,7 @@ interface InstallationPayload {
   pluginVersion: string;
   serverUrl: string;
   expiresAt: string;
+  personalKeyRotation?: number;
 }
 
 interface ExchangeReceipt {
@@ -37,6 +39,7 @@ interface ExchangeReceipt {
   spaceId: string;
   credentialId: string;
   grantId: string;
+  grantRole?: AgentAccessRole;
   role: AgentAccessRole;
   serverUrl: string;
   pluginVersion: SupportedLocalSyncVersion;
@@ -81,14 +84,17 @@ export class LocalSyncInstallationService {
     role: AgentAccessRole;
     pluginVersion: string;
     serverUrl: string;
+    onboarding: OnboardingPrincipal;
   }) {
-    return this.create(
+    return this.issue(
       input.ownerId,
       input.agentId,
       input.spaceId,
       input.role,
       input.pluginVersion,
       input.serverUrl,
+      false,
+      input.onboarding,
     );
   }
 
@@ -119,10 +125,30 @@ export class LocalSyncInstallationService {
     expiresAt: string;
     instructions: string;
   }> {
+    const { installationId, code, expiresAt, instructions } = await this.issue(
+      ownerId, agentId, spaceId, role, pluginVersion, serverUrl, isSuperAdmin,
+    );
+    return { installationId, code, expiresAt, instructions };
+  }
+
+  private async issue(
+    ownerId: string,
+    agentId: string,
+    spaceId: string,
+    role: AgentAccessRole,
+    pluginVersion: string,
+    serverUrl: string,
+    isSuperAdmin: boolean,
+    onboarding?: OnboardingPrincipal,
+  ) {
     this.assertSupportedVersion(pluginVersion);
     const canonicalServerUrl = serverUrl.replace(/\/+$/, '');
     this.assertSafeServerUrl(canonicalServerUrl);
-    await this.agents.assertCanIssueConnection(ownerId, agentId, spaceId, isSuperAdmin, role);
+    // Persist only the snapshot taken under the User lock. Even if Redis
+    // finishes after rotation, the stale code cannot cross the DB exchange fence.
+    const personalKeyRotation = await this.agents.assertCanIssueConnection(
+      ownerId, agentId, spaceId, isSuperAdmin, role, onboarding,
+    );
     const expiresAt = new Date(Date.now() + INSTALLATION_TTL_SECONDS * 1_000).toISOString();
 
     for (let attempt = 0; attempt < MAX_CODE_GENERATION_ATTEMPTS; attempt += 1) {
@@ -138,6 +164,7 @@ export class LocalSyncInstallationService {
         pluginVersion,
         serverUrl: canonicalServerUrl,
         expiresAt,
+        personalKeyRotation,
       };
       const stored = await this.redis.setOnce(
         this.installationKey(installationId),
@@ -149,6 +176,7 @@ export class LocalSyncInstallationService {
           installationId,
           code,
           expiresAt,
+          personalKeyRotation,
           instructions: this.instructions(code, pluginVersion, canonicalServerUrl, agentId, spaceId),
         };
       }
@@ -232,6 +260,8 @@ export class LocalSyncInstallationService {
       role: payload.role,
       installationId,
       rawKey,
+      personalKeyRotation: payload.personalKeyRotation ?? 0,
+      expiresAt: new Date(payload.expiresAt),
     });
     const scopes = credential.scopes;
     try {
@@ -272,6 +302,7 @@ export class LocalSyncInstallationService {
         spaceId: payload.spaceId,
         credentialId: credential.id,
         grantId: credential.grantId,
+        grantRole: credential.grantRole,
         role: payload.role,
         serverUrl: payload.serverUrl,
         pluginVersion: payload.pluginVersion,
@@ -314,6 +345,7 @@ export class LocalSyncInstallationService {
         || typeof value.spaceId !== 'string'
         || typeof value.credentialId !== 'string'
         || typeof value.grantId !== 'string'
+        || (value.grantRole !== undefined && !AgentAccessRoleSchema.safeParse(value.grantRole).success)
         || !AgentAccessRoleSchema.safeParse(value.role).success
         || typeof value.serverUrl !== 'string'
         || !isSupportedLocalSyncVersion(value.pluginVersion)
@@ -338,6 +370,7 @@ export class LocalSyncInstallationService {
         agentId: receipt.agentId,
         credentialId: receipt.credentialId,
         grantId: receipt.grantId,
+        ...(receipt.grantRole ? { grantRole: receipt.grantRole } : {}),
         spaceId: receipt.spaceId,
         role: receipt.role,
       });
@@ -429,6 +462,9 @@ export class LocalSyncInstallationService {
         || typeof value.serverUrl !== 'string'
         || typeof value.expiresAt !== 'string'
         || !Number.isFinite(new Date(value.expiresAt).getTime())
+        || (value.personalKeyRotation !== undefined
+          && (typeof value.personalKeyRotation !== 'number'
+            || !Number.isSafeInteger(value.personalKeyRotation) || value.personalKeyRotation < 0))
       ) {
         throw new Error('Invalid installation payload');
       }
@@ -467,31 +503,38 @@ export class LocalSyncInstallationService {
   }
 
   private instructions(code: string, pluginVersion: string, serverUrl: string, agentId: string, spaceId: string): string {
-    // Historical packages keep their supported client options. The current
-    // candidate and its public setup instructions must be released together.
-    const genericMcp = pluginVersion === '0.13.2' || pluginVersion === '0.13.3' || pluginVersion === '0.13.4' || pluginVersion === CURRENT_LOCAL_SYNC_VERSION;
-    const hostAwarePreparation = pluginVersion === '0.13.4' || pluginVersion === CURRENT_LOCAL_SYNC_VERSION;
+    const localRunner = supportsPreinstalledGateway(pluginVersion);
+    const genericMcp = pluginVersion === '0.13.2' || pluginVersion === '0.13.3' || pluginVersion === '0.13.4' || localRunner;
+    const hostAwarePreparation = pluginVersion === '0.13.4' || localRunner;
+    const runner = localRunner ? '<nodePath> <cliPath>' : `npx --yes @neomei/agentwiki-local-sync@${pluginVersion}`;
     return [
       `This installation code is bound to the selected Agent ID ${JSON.stringify(agentId)} and Space ID ${JSON.stringify(spaceId)}. Preserve that identity; do not create or rename an Agent based on a client label, sample, or old connection.`,
       ...(hostAwarePreparation ? [
         'Identify the actual current host from its runtime or host metadata before any command. Use --agent codex for Codex, --agent claude for Claude Code, --agent opencode for OpenCode, or --agent workbuddy for that host. Use --agent generic only for other local stdio MCP hosts. If the host cannot be identified, ask the user rather than guessing from an Agent display name.',
-        `Before the first npx invocation, read the plain-text runtime preparation at ${serverUrl}/onboard/runtime?client=<host-client>&packageVersion=${pluginVersion}, replacing <host-client> with the identified preset. Complete that preparation in this host and reuse its runner if specified. This preparation does not start onboarding; continue with the same code below.`,
+        `Before running the onboarding command, read the plain-text runtime preparation at ${serverUrl}/onboard/runtime?client=<host-client>&packageVersion=${pluginVersion}, replacing <host-client> with the identified preset. Complete that preparation in this host. This preparation does not start onboarding; continue with the same code below.`,
         '--agent selects the host configuration format, not the server Agent name or identity. Replace <host-client> below with the same identified preset before running it.',
       ] : []),
       genericMcp
         ? 'Run this pinned command with your current Agent, which must support local stdio MCP:'
         : 'Run this pinned command with your local Codex, Claude Code, or OpenCode Agent:',
-      `npx --yes @neomei/agentwiki-local-sync@${pluginVersion} onboard --server ${serverUrl} --code ${code} --protocol ndjson --agent ${hostAwarePreparation ? '<host-client>' : genericMcp ? 'generic' : 'auto'}`,
+      ...(localRunner ? [
+        'Use nodePath and cliPath from the preparation result as the first two absolute paths below, passed as separate, safely quoted arguments.',
+      ] : []),
+      `${runner} onboard --server ${serverUrl} --code ${code} --protocol ndjson --agent ${hostAwarePreparation ? '<host-client>' : genericMcp ? 'generic' : 'auto'}`,
       ...(genericMcp ? [
         hostAwarePreparation
           ? 'The generic mode exports MCP settings for import into this host. Known host presets write only that host configuration; preserve other client settings.'
           : 'The generic mode exports MCP settings for import into this host. For WorkBuddy native configuration, replace --agent generic with --agent workbuddy; use --agent codex, claude, or opencode only for those hosts.',
         'Follow the returned configurationMode, configPath, and hostActivationSteps. For manual-import, import mcpServers.agentwiki or create a stdio MCP service with the exact command and args, preserving other host settings. If you cannot operate the settings, show the export path and wait for the user to finish.',
       ] : []),
+      ...(localRunner ? [
+        'Preparation installs the pinned package into ~/.agentwiki/runtime only when a usable copy of that version is absent. Keep that directory in place. The MCP entry uses the same absolute Node and local CLI, so later Agent startups require no npm registry access.',
+      ] : []),
       'Enable agentwiki and approve the client MCP/tool permissions; browser or website account approval does not replace client authorization.',
       'Reload MCP after installation. If reload is unavailable, tools remain missing, or they still show the old Agent/Spaces, fully quit and restart the client, then start a new conversation. Compare onboard_status gateway.connection (connectionId, agentId, client) with the installation result before treating a denied read as missing Space authorization. For older gateways without this field, check the running process and client configuration --connection arguments.',
       'After installation, report the complete doctor output to the user.',
       'Configuration and gateway checks do not verify the host. Use this host\'s agentwiki MCP wiki_* tools to read a known page the user can access and verify its title and content before reporting successful host access.',
+      'After verifying host access, immediately call wiki_get_writing_schema({}) to load the AgentWiki Markdown authoring rules. Follow the returned version and examples when drafting or updating pages. Report if the writing schema could not be loaded.',
       'Installation only configures the unified agentwiki gateway; it does not scan or sync local knowledge.',
     ].join('\n');
   }
