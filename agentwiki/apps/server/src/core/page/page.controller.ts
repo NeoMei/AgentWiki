@@ -1,8 +1,10 @@
-import { Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, Logger, Req, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, Controller, Get, Post, Patch, Delete, Body, Param, Query, UseGuards, Logger, Req, ForbiddenException } from '@nestjs/common';
 import { Request } from 'express';
+import { exceedsPageContentLimit } from '@agentwiki/shared';
 import { PageService } from './page.service';
 import {
   ArchivePageDto,
+  CapturePageDto,
   CreatePageDto,
   ReorderPagesDto,
   RestorePageVersionDto,
@@ -13,6 +15,16 @@ import { AuthorizationService, SPACE_ATTACHMENT_UPLOAD_ROLES } from '../authoriz
 import { ReviewService } from '../../review/review.service';
 import { parseLimit, parseOffset } from '../utils/pagination';
 import { BusinessException } from '../filters/business-error';
+import { extractCaptureTitle, formatCapturedMarkdown } from './page-capture';
+
+const MAX_CAPTURE_RETRY_ATTEMPTS = 3;
+
+function isRetryableCaptureConflict(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const code = (error as { businessCode?: unknown; code?: unknown }).businessCode
+    ?? (error as { code?: unknown }).code;
+  return code === 'CONTENT_TREE_CONFLICT' || code === 'PAGE_TITLE_CONFLICT';
+}
 
 @Controller('pages')
 @UseGuards(CombinedAuthGuard)
@@ -60,6 +72,68 @@ export class PageController {
     }
     this.logger.log('Creating page: ' + dto.title + ' by user ' + user.userId);
     return this.pageService.create(dto, user);
+  }
+
+  @Post('capture')
+  async capture(@Body() dto: CapturePageDto, @Req() req: Request) {
+    const user = req.user as any;
+    await this.authorization.assertSpaceAccess(
+      user, dto.spaceId, ['owner', 'editor'], 'pages:write', { requireSpaceMembership: true },
+    );
+    const folderId = dto.folderId ?? null;
+    const baseTitle = extractCaptureTitle(dto.content, {
+      explicitTitle: dto.title,
+      source: dto.source,
+    });
+    const formattedContent = formatCapturedMarkdown(dto.content, {
+      source: dto.source,
+      sourceUrl: dto.sourceUrl,
+      tags: dto.tags,
+    });
+    if (exceedsPageContentLimit(formattedContent)) {
+      throw new BadRequestException('content must not exceed 10 MiB in UTF-8');
+    }
+
+    for (let attempt = 1; attempt <= MAX_CAPTURE_RETRY_ATTEMPTS; attempt++) {
+      const { expectedTreeRevision, title } = await this.pageService.prepareCaptureContext(
+        dto.spaceId,
+        folderId,
+        baseTitle,
+      );
+      try {
+        if (user.agentId) {
+          const result = await this.review.propose(user, dto.spaceId, `Captured page: ${title}`, {
+            type: 'create_page',
+            payload: {
+              title,
+              content: formattedContent,
+              folderId,
+              expectedTreeRevision,
+              format: 'markdown',
+            },
+          });
+          return { ...result, capturedTitle: title };
+        }
+        this.logger.log('Capturing page: ' + title + ' by user ' + user.userId);
+        const result = await this.pageService.create(
+          {
+            spaceId: dto.spaceId,
+            title,
+            content: formattedContent,
+            folderId,
+            expectedTreeRevision,
+            format: 'markdown',
+          },
+          user,
+        );
+        return { ...result, capturedTitle: title };
+      } catch (error) {
+        if (attempt < MAX_CAPTURE_RETRY_ATTEMPTS && isRetryableCaptureConflict(error)) {
+          continue;
+        }
+        throw error;
+      }
+    }
   }
 
   @Get()

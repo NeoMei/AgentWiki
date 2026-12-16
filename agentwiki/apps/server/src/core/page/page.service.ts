@@ -1,6 +1,7 @@
 import { SourceFreshnessService, EVIDENCE_READ_FIELDS } from '../source-freshness/source-freshness.service';
 import { sourceGenerationInvalidation } from './source-generation';
 import { assertPageTitle } from './page-title';
+import { disambiguateCaptureTitle } from './page-capture';
 import { Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { PrismaService } from '../../database/prisma.service';
 import { CreatePageDto, UpdatePageDto } from '../dto/page.dto';
@@ -750,6 +751,38 @@ export class PageService {
       this.graphMaintenance.enqueue(existing.spaceId);
     }
     return this.presentPage(page, principal);
+  }
+
+  async prepareCaptureContext(
+    spaceId: string,
+    folderId: string | null,
+    baseTitle: string,
+  ): Promise<{ expectedTreeRevision: string; title: string }> {
+    const space = await this.prisma.space.findFirst({
+      where: { id: spaceId, deletedAt: null },
+      select: { id: true, contentTreeRevision: true },
+    });
+    if (!space) throw new NotFoundException('Space not found');
+
+    if (folderId) {
+      const folder = await this.prisma.folder.findFirst({
+        where: { id: folderId, spaceId, deletedAt: null },
+        select: { id: true },
+      });
+      if (!folder) {
+        throw new ContentTreeError('FOLDER_NOT_FOUND', 'Folder not found');
+      }
+    }
+
+    const siblings = await this.prisma.page.findMany({
+      where: { spaceId, folderId, deletedAt: null },
+      select: { title: true },
+    });
+
+    return {
+      expectedTreeRevision: space.contentTreeRevision.toString(),
+      title: disambiguateCaptureTitle(baseTitle, siblings.map((item) => item.title)),
+    };
   }
 
 }

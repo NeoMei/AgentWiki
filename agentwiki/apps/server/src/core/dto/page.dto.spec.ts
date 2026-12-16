@@ -1,7 +1,7 @@
 import 'reflect-metadata';
 import { ValidationPipe } from '@nestjs/common';
 import { validate } from 'class-validator';
-import { ArchivePageDto, CreatePageDto, RestorePageVersionDto, UpdatePageDto } from './page.dto';
+import { ArchivePageDto, CapturePageDto, CreatePageDto, RestorePageVersionDto, UpdatePageDto } from './page.dto';
 
 const productionPipe = new ValidationPipe({
   whitelist: true,
@@ -155,3 +155,38 @@ describe('ArchivePageDto', () => {
      await expect(productionPipe.transform({ content: 'Updated body', expectedUpdatedAt: '2026-09-14T00:00:00.000Z' }, { type: 'body', metatype: UpdatePageDto })).resolves.toMatchObject({ content: 'Updated body' });
    });
  });
+
+describe('CapturePageDto', () => {
+  it('accepts minimal spaceId + content without expectedTreeRevision or title', async () => {
+    await expect(productionPipe.transform({
+      spaceId: 'space-1',
+      content: '视频核心观点：保持专注。',
+      source: 'wechat-channels-yuanbao',
+      tags: ['视频号', '元宝'],
+    }, { type: 'body', metatype: CapturePageDto })).resolves.toMatchObject({
+      spaceId: 'space-1',
+      content: '视频核心观点：保持专注。',
+      source: 'wechat-channels-yuanbao',
+      tags: ['视频号', '元宝'],
+    });
+  });
+
+  it('rejects blank content, oversized tag lists, and unknown fields', async () => {
+    await expect(productionPipe.transform({
+      spaceId: 'space-1',
+      content: '   \n\t ',
+    }, { type: 'body', metatype: CapturePageDto })).rejects.toMatchObject({ status: 400 });
+
+    await expect(productionPipe.transform({
+      spaceId: 'space-1',
+      content: 'valid body',
+      tags: Array.from({ length: 21 }, (_, idx) => `tag-${idx}`),
+    }, { type: 'body', metatype: CapturePageDto })).rejects.toMatchObject({ status: 400 });
+
+    await expect(productionPipe.transform({
+      spaceId: 'space-1',
+      content: 'valid body',
+      extraField: true,
+    }, { type: 'body', metatype: CapturePageDto })).rejects.toMatchObject({ status: 400 });
+  });
+});

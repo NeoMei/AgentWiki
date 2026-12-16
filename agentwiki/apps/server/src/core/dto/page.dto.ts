@@ -100,6 +100,48 @@ export class CreatePageDto {
   format?: 'markdown' | 'html' | 'json';
 }
 
+export class CapturePageDto {
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  spaceId: string;
+
+  @IsString()
+  @MinLength(1)
+  @Matches(/\S/u)
+  @IsPageContentSize()
+  content: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(200)
+  title?: string;
+
+  @PreserveRawInput()
+  @ValidateIf((_object, value) => value !== undefined && value !== null)
+  @IsString()
+  @MinLength(1)
+  @MaxLength(100)
+  folderId?: string | null;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(100)
+  source?: string;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(2000)
+  sourceUrl?: string;
+
+  @IsOptional()
+  @IsArray()
+  @ArrayMaxSize(20)
+  @IsString({ each: true })
+  @MaxLength(50, { each: true })
+  tags?: string[];
+}
+
 export class UpdatePageDto {
   @IsISO8601({ strict: true })
   @IsPageUpdateTreeShape()
