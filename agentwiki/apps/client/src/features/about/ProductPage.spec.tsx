@@ -1,3 +1,5 @@
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
@@ -385,5 +387,38 @@ describe('ProductPage workspace intent', () => {
 
     const text = document.body.textContent || '';
     expect(text).not.toMatch(/实时预览，所见即所得|多 Agent 协作的共同大脑|协作涌现|智慧涌现|技术栈/);
+  });
+
+  it('renders real product screenshots across all showcase tabs and verifies every asset exists on disk', () => {
+    const publicDir = resolve(__dirname, '../../../public');
+    for (const name of [
+      'workspace-zh.png', 'workspace-en.png',
+      'graph-zh.png', 'graph-en.png',
+      'search-zh.png', 'search-en.png',
+      'review-zh.png', 'review-en.png',
+      'members-zh.png', 'members-en.png',
+    ]) {
+      expect(existsSync(resolve(publicDir, 'screenshots/product', name)), `Missing screenshot: ${name}`).toBe(true);
+    }
+
+    render(<LanguageProvider><MemoryRouter><ProductPage /></MemoryRouter></LanguageProvider>);
+
+    expect(screen.getByAltText(/天枢 AgentWiki 真实工作台页面/)).toHaveAttribute('src', '/screenshots/product/workspace-zh.png');
+
+    // Switch to real Knowledge Graph screenshot
+    fireEvent.click(screen.getByRole('tab', { name: /空间知识图谱/ }));
+    expect(screen.getByAltText(/天枢 AgentWiki 真实知识图谱界面/)).toHaveAttribute('src', '/screenshots/product/graph-zh.png');
+
+    // Switch to real ChangeSet Review screenshot and open lightbox
+    fireEvent.click(screen.getByRole('tab', { name: /变更集审核流/ }));
+    expect(screen.getByAltText(/天枢 AgentWiki 真实变更集审核界面/)).toHaveAttribute('src', '/screenshots/product/review-zh.png');
+    fireEvent.click(screen.getByRole('button', { name: '全屏查看' }));
+    expect(screen.getByRole('dialog', { name: '变更集审核流' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭放大预览' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Inspect MCP gateway step 2 payload
+    fireEvent.click(screen.getByRole('button', { name: /生成哈希绑定差异预览/ }));
+    expect(screen.getByText('knowledge_prepare')).toBeInTheDocument();
   });
 });
