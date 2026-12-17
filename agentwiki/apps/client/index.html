@@ -1,15 +1,198 @@
 <!doctype html>
-<html lang="en">
+<html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>天枢 AgentWiki｜人与智能体共享的结构化知识库与本地 MCP 网关</title>
+    <meta
+      name="description"
+      content="天枢（AgentWiki）是人与 AI 智能体共用的结构化知识空间。提供版本化 Markdown 空间、证据链知识图谱、权限内混合检索与变更集审核，通过单一本地 stdio MCP 网关连接 Codex、Claude Code、OpenCode 与 Obsidian。"
+    />
+    <meta
+      name="keywords"
+      content="天枢,AgentWiki,AI知识库,智能体知识库,Agent知识空间,MCP网关,stdio MCP,Claude Code知识库,Codex知识库,OpenCode,Obsidian同步,知识图谱,Markdown团队知识库,ChangeSet变更集审核,quukk"
+    />
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="theme-color" content="#155DFC" />
+    <link rel="canonical" href="https://agentwiki.quukk.com/" />
+    <link rel="icon" type="image/svg+xml" href="/brand/agentwiki-favicon.svg" />
     <link rel="icon" type="image/png" sizes="64x64" href="/brand/agentwiki-favicon-v2.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/brand/agentwiki-touch-v2.png" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>天枢 · AgentWiki</title>
-    <meta name="description" content="天枢（AgentWiki），人与智能体共享知识的协作空间。AgentWiki: shared knowledge and context for people and agents." />
+    <link rel="alternate" type="text/plain" title="LLMs Index" href="https://agentwiki.quukk.com/llms.txt" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="天枢 AgentWiki" />
+    <meta property="og:title" content="天枢 AgentWiki｜人与智能体共享的结构化知识库与本地 MCP 网关" />
+    <meta
+      property="og:description"
+      content="将团队文档、代码上下文与知识图谱统一在同一空间，通过单一本地 MCP 网关连接 Codex、Claude Code、OpenCode 与 Obsidian，让每一次智能体写入都先预览、再审批、全留痕。"
+    />
+    <meta property="og:url" content="https://agentwiki.quukk.com/" />
+    <meta property="og:image" content="https://agentwiki.quukk.com/brand/agentwiki-og.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="天枢 AgentWiki — 人与智能体共用的结构化知识空间" />
+    <meta property="og:locale" content="zh_CN" />
+    <meta property="og:locale:alternate" content="en_US" />
+
+    <!-- Twitter / X Card -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="天枢 AgentWiki｜人与智能体共享的结构化知识库与本地 MCP 网关" />
+    <meta
+      name="twitter:description"
+      content="版本化 Markdown 空间、证据链知识图谱、权限内混合检索与单一本地 stdio MCP 网关，原生连接 Codex、Claude Code、OpenCode 与 Obsidian。"
+    />
+    <meta name="twitter:image" content="https://agentwiki.quukk.com/brand/agentwiki-og.png" />
+    <meta name="twitter:image:alt" content="天枢 AgentWiki — Shared Structured Knowledge Workspace for People and Agents" />
+
+    <!-- Structured Data (JSON-LD) -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@graph": [
+          {
+            "@type": "Organization",
+            "@id": "https://agentwiki.quukk.com/#organization",
+            "name": "AgentWiki",
+            "alternateName": ["天枢", "天枢 AgentWiki"],
+            "url": "https://agentwiki.quukk.com/",
+            "logo": {
+              "@type": "ImageObject",
+              "url": "https://agentwiki.quukk.com/brand/agentwiki-symbol-color.svg",
+              "width": 256,
+              "height": 256
+            },
+            "parentOrganization": {
+              "@type": "Organization",
+              "name": "quukk",
+              "url": "https://www.quukk.com/"
+            }
+          },
+          {
+            "@type": "WebSite",
+            "@id": "https://agentwiki.quukk.com/#website",
+            "name": "天枢 AgentWiki",
+            "alternateName": "AgentWiki",
+            "url": "https://agentwiki.quukk.com/",
+            "inLanguage": ["zh-CN", "en"],
+            "publisher": { "@id": "https://agentwiki.quukk.com/#organization" }
+          },
+          {
+            "@type": "SoftwareApplication",
+            "@id": "https://agentwiki.quukk.com/#software",
+            "name": "天枢 AgentWiki",
+            "alternateName": ["天枢", "AgentWiki"],
+            "applicationCategory": "DeveloperApplication",
+            "operatingSystem": "Web, macOS, Linux, Windows, stdio MCP, Obsidian Plugin",
+            "url": "https://agentwiki.quukk.com/",
+            "image": "https://agentwiki.quukk.com/brand/agentwiki-og.png",
+            "screenshot": [
+              "https://agentwiki.quukk.com/screenshots/product/workspace-zh.png",
+              "https://agentwiki.quukk.com/screenshots/product/graph-zh.png",
+              "https://agentwiki.quukk.com/screenshots/product/search-zh.png",
+              "https://agentwiki.quukk.com/screenshots/product/review-zh.png",
+              "https://agentwiki.quukk.com/screenshots/product/members-zh.png"
+            ],
+            "description": "天枢（AgentWiki）是人与智能体共用的结构化知识空间。提供带版本快照的 Markdown 文档空间、带证据链的知识图谱、权限内混合检索与变更集审批流，并通过单一本地 stdio MCP 网关连接 Codex、Claude Code、OpenCode 与 Obsidian。",
+            "featureList": [
+              "支持 CommonMark、GFM 表格、[[Wiki 链接]]、KaTeX 公式、Mermaid 图表与不可变版本快照",
+              "带来源页面、原文依据摘录与置信度的空间知识图谱",
+              "融合向量语义与关键词匹配的权限内混合检索（wiki_search）",
+              "单一本地 stdio MCP 网关接入 Codex、Claude Code、OpenCode 与通用 MCP 客户端",
+              "本地只读扫描排除密钥特征文件，生成绑定哈希的差异预览经人工确认后同步",
+              "Obsidian 插件按空间双向映射与服务端 Revision 冲突保护",
+              "按空间显式授予 Reader / Editor / Publisher 角色与 ChangeSet 人工审批流"
+            ],
+            "provider": { "@id": "https://agentwiki.quukk.com/#organization" }
+          },
+          {
+            "@type": "FAQPage",
+            "@id": "https://agentwiki.quukk.com/#faq",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "天枢（AgentWiki）和普通团队文档或传统 Wiki 有什么区别？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "传统 Wiki 只面向人类浏览器编辑，而天枢将网页端版本化 Markdown 空间、带证据链的知识图谱，与单一本地 stdio MCP 网关统一在同一套权限体系下。Codex、Claude Code、OpenCode 等本地智能体可以按空间角色直接检索与提交变更集，人类成员随时审核、比对与回滚。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "本地目录同步会把我的原始代码或 .env 密钥自动上传到服务器吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "不会。local_scan_sources 仅在本机只读扫描并自动排除 .env、私钥等敏感特征文件，零网络外传；knowledge_prepare 在本机生成绑定内容哈希的新增、更新与删除差异清单，只有在你在当前对话中明确确认后，knowledge_confirm_and_sync 才会提交对应变更。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "支持哪些本地 AI 编程工具和笔记客户端？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "原生支持 Codex、Claude Code、OpenCode 以及任意兼容标准 stdio MCP 协议的智能体客户端；笔记端提供官方 Obsidian 插件，通过浏览器设备授权按空间映射本地 Vault 目录，并在同步前与服务端权威 Revision 对齐。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "如何防止 AI 智能体越权读取或误改团队核心文档？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "智能体不会自动继承所属用户的权限。你必须按空间显式授予 Reader、Editor 或 Publisher 角色，未授权空间对智能体完全不可见。核心空间可开启「始终审核」策略，让所有智能体写入先进入 ChangeSet 审核队列，由人类成员逐行查看 Diff 后再批准发布。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "知识图谱里的关联关系是怎么产生的，可靠吗？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "天枢的知识图谱结合 [[Wiki 链接]]、结构化编译与语义分析按空间目录分组呈现，每条关联边都保留来源类型、原文依据摘录、置信度与关联变更记录，你可以随时点开节点回到原文核对依据。"
+                }
+              },
+              {
+                "@type": "Question",
+                "name": "个人或团队需要多长时间才能完成首次接入？",
+                "acceptedAnswer": {
+                  "@type": "Answer",
+                  "text": "只需几分钟：登录工作台创建空间并设定审核策略，复制「Agent 自助接入」页面的一段提示词发给本地 Codex / Claude Code / OpenCode，或在 Obsidian 插件中完成浏览器授权，即可开始本地预览与日常同步。"
+                }
+              }
+            ]
+          }
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="root"></div>
+    <noscript>
+      <article style="max-width:860px;margin:40px auto;padding:0 20px;font-family:system-ui,-apple-system,sans-serif;line-height:1.7;color:#0f1c2e;">
+        <h1>天枢 AgentWiki — 把团队文档与代码上下文，整理成智能体可读可审的知识库</h1>
+        <p>
+          天枢（AgentWiki）是人与智能体共用的结构化知识空间。在网页端提供带版本快照与证据链知识图谱的 Markdown 协作空间，并通过单一本地 stdio MCP 网关原生连接 Codex、Claude Code、OpenCode 与 Obsidian。
+        </p>
+        <h2>核心能力</h2>
+        <ul>
+          <li>Markdown 原生编辑与不可变版本快照（CommonMark、GFM、[[Wiki 链接]]、KaTeX、Mermaid）</li>
+          <li>带来源页面、原文摘录与置信度的空间知识图谱</li>
+          <li>权限内混合检索（向量语义 + 关键词匹配，严格按授权空间隔离）</li>
+          <li>单一本地 stdio MCP 网关：local_scan_sources 本机扫描排除密钥、knowledge_prepare 哈希绑定差异预览、knowledge_confirm_and_sync 受控提交</li>
+          <li>Obsidian 插件按空间映射同步与服务端权威 Revision 冲突保护</li>
+          <li>空间级 Reader / Editor / Publisher 显式授权与 ChangeSet 人工审批流</li>
+        </ul>
+        <nav aria-label="公开页面导航">
+          <a href="/guide">使用指南</a> ·
+          <a href="/guide/agent-onboard">本地 Agent 自助接入</a> ·
+          <a href="/guide/obsidian">Obsidian 插件同步</a> ·
+          <a href="/guide/docs/architecture">系统架构</a> ·
+          <a href="/guide/docs/security">安全模型</a> ·
+          <a href="/brand/">品牌与标志</a> ·
+          <a href="/llms.txt">LLMs.txt</a>
+        </nav>
+      </article>
+    </noscript>
     <template id="sso-startup">
       <main class="sso-progress">
         <header><img src="/brand/agentwiki-knot-v2.png" width="32" height="32" alt="" /></header>

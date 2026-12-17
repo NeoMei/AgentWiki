@@ -209,7 +209,8 @@ export const ProductWorkbenchDemo: React.FC<{ zh: boolean }> = ({ zh }) => {
                   alt={imgAlt}
                   width={1360}
                   height={820}
-                  className="aw-panel-enter block w-full h-auto object-cover"
+                  decoding="async"
+                  className="aw-panel-enter block h-auto w-full object-cover"
                 />
                 <span className="pointer-events-none absolute right-4 bottom-4 inline-flex items-center gap-1.5 rounded-full border border-[#182635]/15 bg-white/92 px-3 py-1.5 text-xs font-medium text-[#0f1c2e] opacity-0 shadow-md backdrop-blur-md transition group-hover:opacity-100">
                   <Maximize2 size={13} className="text-[#155dfc]" />

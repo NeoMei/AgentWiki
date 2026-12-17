@@ -4,6 +4,7 @@ import { RouterProvider, Routes, Route, Navigate, createBrowserRouter, createMem
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LanguageProvider, useLanguage } from './context/LanguageContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
+import { RouteSeo } from './components/RouteSeo';
 import { SignInProgress } from './features/auth/SignInProgress';
 import { safeUniHubReturnTo, workspaceSignInCallback } from './features/auth/unihubNavigation';
 const GuideLayout = lazy(() => import('./features/guide/GuideLayout').then((module) => ({ default: module.GuideLayout })));
@@ -120,6 +121,7 @@ const AppRoutes: React.FC = () => {
   return (
     <AgentSessionRegistryProvider key={workspaceUserId} userId={workspaceUserId}>
     <SpaceWorkspaceProvider userId={workspaceUserId}>
+    <RouteSeo />
     <Routes>
       <Route element={<ProtectedRoute><Suspense fallback={<RouteLoading />}><Layout /></Suspense></ProtectedRoute>}>
         <Route path="/dashboard" element={<Suspense fallback={<RouteLoading />}><Dashboard /></Suspense>} />

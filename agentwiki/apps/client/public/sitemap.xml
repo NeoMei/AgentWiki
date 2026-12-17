@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+  <url>
+    <loc>https://agentwiki.quukk.com/</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>1.0</priority>
+    <image:image>
+      <image:loc>https://agentwiki.quukk.com/brand/agentwiki-og.png</image:loc>
+      <image:title>天枢 AgentWiki — 人与智能体共用的结构化知识空间</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://agentwiki.quukk.com/screenshots/product/workspace-zh.png</image:loc>
+      <image:title>天枢 AgentWiki 真实文档空间与来源溯源界面</image:title>
+    </image:image>
+    <image:image>
+      <image:loc>https://agentwiki.quukk.com/screenshots/product/graph-zh.png</image:loc>
+      <image:title>天枢 AgentWiki 真实空间知识图谱界面</image:title>
+    </image:image>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/agent-onboard</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.9</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/obsidian</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.85</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/docs</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>weekly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/docs/architecture</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/docs/features</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/docs/security</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/guide/docs/sync</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.8</priority>
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/brand/</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agentwiki.quukk.com/brand/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://agentwiki.quukk.com/en/brand/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agentwiki.quukk.com/brand/" />
+  </url>
+  <url>
+    <loc>https://agentwiki.quukk.com/en/brand/</loc>
+    <lastmod>2026-12-18</lastmod>
+    <changefreq>monthly</changefreq>
+    <priority>0.7</priority>
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://agentwiki.quukk.com/brand/" />
+    <xhtml:link rel="alternate" hreflang="en" href="https://agentwiki.quukk.com/en/brand/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://agentwiki.quukk.com/brand/" />
+  </url>
+</urlset>

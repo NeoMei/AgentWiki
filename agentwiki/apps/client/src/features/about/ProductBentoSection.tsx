@@ -128,7 +128,10 @@ export const ProductBentoSection: React.FC<{ zh: boolean }> = ({ zh }) => {
                 <img
                   src={zh ? '/screenshots/product/workspace-zh.png' : '/screenshots/product/workspace-en.png'}
                   alt={zh ? '天枢 Markdown 文档与来源变更真实界面预览' : 'AgentWiki Markdown workspace real screenshot preview'}
+                  width={1360}
+                  height={820}
                   loading="lazy"
+                  decoding="async"
                   className="block h-44 w-full object-cover object-top"
                 />
               </div>
@@ -154,7 +157,10 @@ export const ProductBentoSection: React.FC<{ zh: boolean }> = ({ zh }) => {
                 <img
                   src={zh ? '/screenshots/product/graph-zh.png' : '/screenshots/product/graph-en.png'}
                   alt={zh ? '天枢空间知识图谱真实界面预览' : 'AgentWiki Knowledge Graph real screenshot preview'}
+                  width={1360}
+                  height={820}
                   loading="lazy"
+                  decoding="async"
                   className="block h-44 w-full object-cover object-center"
                 />
               </div>

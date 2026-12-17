@@ -24,6 +24,7 @@ import { authFormError } from '../auth/auth-form-validation';
 import { ProductWorkbenchDemo } from './ProductWorkbenchDemo';
 import { ProductMcpStage } from './ProductMcpStage';
 import { ProductBentoSection } from './ProductBentoSection';
+import { ProductFaqSection } from './ProductFaqSection';
 
 const authInputClass = (error: string | null) =>
   `w-full rounded-xl border bg-[#fafcff] px-3.5 py-2.5 text-sm text-[#0f1c2e] placeholder-[#8696a9] transition focus:bg-white focus:outline-none focus:ring-2 ${
@@ -211,6 +212,9 @@ export const ProductPage: React.FC = () => {
               </a>
               <a href="#capabilities" className="transition hover:text-[#155dfc]">
                 {zh ? '核心能力' : 'Capabilities'}
+              </a>
+              <a href="#faq" className="transition hover:text-[#155dfc]">
+                {zh ? '常见问题' : 'FAQ'}
               </a>
             </div>
           </div>
@@ -740,6 +744,9 @@ export const ProductPage: React.FC = () => {
         {/* Asymmetric Bento Capabilities + Team Scenarios + 4-Step Flow */}
         <ProductBentoSection zh={zh} />
 
+        {/* Visible FAQ Section (aligned 1:1 with FAQPage JSON-LD) */}
+        <ProductFaqSection zh={zh} />
+
         {/* Flagship Closing CTA Banner */}
         <section className="bg-white pb-20 pt-4 sm:pb-28">
           <div className="mx-auto max-w-7xl px-4 sm:px-6">
@@ -873,6 +880,11 @@ export const ProductPage: React.FC = () => {
                     <Link to="/guide/docs/features" className="transition hover:text-[#155dfc]">
                       {zh ? '功能特性' : 'Capabilities'}
                     </Link>
+                  </li>
+                  <li>
+                    <a href="/llms.txt" className="transition hover:text-[#155dfc]">
+                      llms.txt
+                    </a>
                   </li>
                 </ul>
               </div>
