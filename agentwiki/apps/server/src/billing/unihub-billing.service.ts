@@ -303,6 +303,8 @@ export class UniHubBillingService implements OnModuleInit {
         purchase_forbidden: '当前企业成员无采购权限，请联系企业管理员购买',
         upgrade_not_allowed: '当前仅支持升级至更高档位或由月付升级为年付',
         subscription_active: '当前已有生效中的会员套餐，如需切换更高档位请直接选择更高套餐升级',
+        duplicate_checkout_cooldown: '刚刚已成功提交同款积分包订单，请勿重复点击；如需再次购买请稍后重试',
+        idempotency_conflict: '本次下单请求参数与原请求不一致，请刷新页面后重试',
       };
       throw new UniHubBillingException(
         messages[code] || '购买失败，请稍后重试',
