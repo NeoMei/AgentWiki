@@ -37,7 +37,15 @@ export interface BillingQuotaSummary {
 
 export interface BillingStoreSummary {
   authRequired?: boolean;
-  account: { id: string; name: string; kind: 'personal' | 'enterprise'; canPurchase?: boolean } | null;
+  account: {
+    id: string;
+    name: string;
+    kind: 'personal' | 'enterprise';
+    role?: 'owner' | 'admin' | 'member';
+    accessTier?: 'paid' | 'free';
+    canPurchase?: boolean;
+    canRecharge?: boolean;
+  } | null;
   currency: string;
   versionId: string | null;
   availableCredits: number;

@@ -293,6 +293,10 @@ export const BillingModal: React.FC<{
   const activeSub = store?.activeSubscriptions?.[0] || null;
   const hasActiveMember = Boolean(activeSub);
   const currency = store?.currency || 'CNY';
+  const isEnterpriseAccount = store?.account?.kind === 'enterprise';
+  const purchaseForbidden = Boolean(isEnterpriseAccount && store?.account?.canPurchase === false);
+  const rechargeForbidden = Boolean(isEnterpriseAccount && store?.account?.canRecharge === false);
+  const isFreeEnterpriseMember = Boolean(isEnterpriseAccount && store?.account?.accessTier === 'free');
 
   const getEffectivePriceMinor = (card: any): number => {
     const rule = card?.rule || {};
@@ -688,6 +692,23 @@ export const BillingModal: React.FC<{
 
         {tab === 'plans' && store ? (
           <div className="space-y-6">
+            {purchaseForbidden ? (
+              <div
+                role="status"
+                className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs leading-relaxed text-amber-900"
+              >
+                <AlertCircle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+                <span>
+                  {isFreeEnterpriseMember
+                    ? (zh
+                        ? '当前为企业免费成员，暂不可使用企业余额采购席位或积分包。请联系企业管理员在 UniHub 企业成员管理中调整为「付费成员」并开启「购买」权限，或由管理员统一采购并分配席位。'
+                        : 'Free enterprise members cannot purchase seats or credit packs using the enterprise wallet. Ask an enterprise admin in UniHub to switch you to a Paid member with Purchase permission, or assign you a seat.')
+                    : (zh
+                        ? '当前企业成员暂未开启采购权限。请联系企业管理员在 UniHub 企业成员管理中开启您的「购买」权限（或设为企业管理员），或由管理员直接购买并为您分配席位。'
+                        : 'Your enterprise membership does not currently have purchase permission. Ask an enterprise admin in UniHub to enable Purchase permission (or promote you to Admin), or purchase and assign a seat for you.')}
+                </span>
+              </div>
+            ) : null}
             {store.memberships.length > 0 ? (
               <div>
                 <h3 className="text-sm font-semibold text-gray-900 mb-3">
@@ -751,10 +772,10 @@ export const BillingModal: React.FC<{
                         </div>
                         <button
                           type="button"
-                          disabled={Boolean(buyingTier) || isCurrentPlan || isLowerPlan}
+                          disabled={Boolean(buyingTier) || isCurrentPlan || isLowerPlan || purchaseForbidden}
                           onClick={() => void handleBuyCard(card, canUpgrade)}
                           className={`mt-4 w-full rounded-lg py-2 text-sm font-medium transition disabled:opacity-50 ${
-                            isCurrentPlan || isLowerPlan
+                            isCurrentPlan || isLowerPlan || purchaseForbidden
                               ? 'bg-gray-200 text-gray-600 cursor-not-allowed'
                               : 'bg-blue-600 text-white hover:bg-blue-700'
                           }`}
@@ -765,9 +786,11 @@ export const BillingModal: React.FC<{
                               ? (zh ? '当前生效中' : 'Current Plan')
                               : isLowerPlan
                                 ? (zh ? '已享更高档位' : 'Lower Tier')
-                                : canUpgrade
-                                  ? (zh ? '立即升级（差价折算）' : 'Upgrade Now')
-                                  : (zh ? '立即开通' : 'Subscribe')}
+                                : purchaseForbidden
+                                  ? (zh ? '需企业采购权限' : 'Purchase Permission Required')
+                                  : canUpgrade
+                                    ? (zh ? '立即升级（差价折算）' : 'Upgrade Now')
+                                    : (zh ? '立即开通' : 'Subscribe')}
                         </button>
                       </div>
                     );
@@ -817,13 +840,19 @@ export const BillingModal: React.FC<{
                         </div>
                         <button
                           type="button"
-                          disabled={Boolean(buyingTier)}
+                          disabled={Boolean(buyingTier) || purchaseForbidden}
                           onClick={() => void handleBuyCard(card)}
-                          className="mt-4 w-full rounded-lg border border-blue-600 bg-white py-2 text-sm font-medium text-blue-600 hover:bg-blue-50 disabled:opacity-50"
+                          className={`mt-4 w-full rounded-lg border py-2 text-sm font-medium disabled:opacity-50 ${
+                            purchaseForbidden
+                              ? 'border-gray-200 bg-gray-100 text-gray-500 cursor-not-allowed'
+                              : 'border-blue-600 bg-white text-blue-600 hover:bg-blue-50'
+                          }`}
                         >
                           {buyingTier === card.tierId
                             ? (zh ? '购买中…' : 'Purchasing...')
-                            : (zh ? '购买积分包' : 'Buy Pack')}
+                            : purchaseForbidden
+                              ? (zh ? '需企业采购权限' : 'Purchase Permission Required')
+                              : (zh ? '购买积分包' : 'Buy Pack')}
                         </button>
                       </div>
                     );
@@ -837,6 +866,19 @@ export const BillingModal: React.FC<{
         {tab === 'topup' ? (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <form onSubmit={handleCreateTopup} className="space-y-4">
+              {rechargeForbidden ? (
+                <div
+                  role="status"
+                  className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed text-amber-900"
+                >
+                  <AlertCircle size={15} className="mt-0.5 shrink-0 text-amber-600" />
+                  <span>
+                    {zh
+                      ? '当前企业成员暂未开启充值权限，请联系企业管理员在 UniHub 企业成员管理中开启「充值」权限或由管理员充值。'
+                      : 'Your enterprise membership does not have top-up permission. Please contact an enterprise admin to recharge.'}
+                  </span>
+                </div>
+              ) : null}
               {pendingPurchase ? (
                 <div className="rounded-xl border border-blue-200 bg-blue-50 p-3.5 text-xs text-blue-900 space-y-1">
                   <div className="flex items-center justify-between gap-2">
@@ -930,14 +972,16 @@ export const BillingModal: React.FC<{
 
               <button
                 type="submit"
-                disabled={creatingQr}
+                disabled={creatingQr || rechargeForbidden}
                 className="w-full rounded-lg bg-blue-600 py-2.5 text-sm font-medium text-white hover:bg-blue-700 disabled:opacity-50"
               >
                 {creatingQr
                   ? (zh ? '生成付款码中…' : 'Generating QR Code...')
-                  : activeTopup && qrUrl
-                    ? (zh ? `刷新 ¥${amountYuan || 0} 付款二维码` : `Refresh ¥${amountYuan || 0} QR Code`)
-                    : (zh ? `生成 ¥${amountYuan || 0} 扫码支付二维码` : `Generate ¥${amountYuan || 0} QR Code`)}
+                  : rechargeForbidden
+                    ? (zh ? '需企业充值权限' : 'Top-up Permission Required')
+                    : activeTopup && qrUrl
+                      ? (zh ? `刷新 ¥${amountYuan || 0} 付款二维码` : `Refresh ¥${amountYuan || 0} QR Code`)
+                      : (zh ? `生成 ¥${amountYuan || 0} 扫码支付二维码` : `Generate ¥${amountYuan || 0} QR Code`)}
               </button>
             </form>
 

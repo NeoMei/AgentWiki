@@ -555,4 +555,63 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
       vi.useRealTimers();
     }
   });
+
+  it('shows proactive enterprise permission hint and disables checkout buttons when canPurchase is false', () => {
+    const restrictedEnterpriseStore = {
+      account: {
+        id: 'acc_ent_1',
+        name: 'quukk',
+        kind: 'enterprise' as const,
+        role: 'member' as const,
+        accessTier: 'paid' as const,
+        canPurchase: false,
+        canRecharge: false,
+      },
+      currency: 'CNY',
+      versionId: 'ver_ent_1',
+      availableCredits: 0,
+      heldCredits: 0,
+      availableUnits: '0',
+      walletMinor: 175200,
+      walletYuan: '1752.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'pack_5000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 3900, packCredits: 5000 },
+          display: { name: '企业加量包', description: '90 天有效', benefits: ['5,000 积分'] },
+        },
+      ],
+      memberships: [
+        {
+          tierId: 'ent_seat_monthly',
+          tierRank: 10,
+          productType: 'membership',
+          rule: { priceMinor: 12900, billingCycle: 'monthly', baseCredits: 2500, bonusCredits: 700 },
+          display: { name: '企业协作席位（月付）', description: '不限空间', benefits: ['含共享池'] },
+        },
+      ],
+      activeSubscriptions: [],
+      providers: ['wechat', 'alipay'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: restrictedEnterpriseStore } as any);
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={restrictedEnterpriseStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    expect(screen.getByText(/当前企业成员暂未开启采购权限/)).toBeInTheDocument();
+    const disabledButtons = screen.getAllByRole('button', { name: /需企业采购权限/ });
+    expect(disabledButtons).toHaveLength(2);
+    disabledButtons.forEach((btn) => expect(btn).toBeDisabled());
+  });
 });
