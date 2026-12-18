@@ -347,3 +347,57 @@ input.document-title:focus { box-shadow: 0 2px #e5e5e5; }
 .agent-acceptance-history > p { margin-top: 5px; }
 @keyframes agent-activity-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .agent-activity-spinner { animation: none; } }
+
+/* AgentWiki flagship landing page atmospheric & architectural surfaces */
+.aw-hero-grid {
+  background-image:
+    linear-gradient(to right, rgba(24, 38, 53, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(24, 38, 53, 0.045) 1px, transparent 1px);
+  background-size: 48px 48px;
+  mask-image: radial-gradient(ellipse 82% 72% at 50% 18%, #000 35%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 82% 72% at 50% 18%, #000 35%, transparent 100%);
+}
+
+.aw-dark-grid {
+  background-image:
+    linear-gradient(to right, rgba(148, 185, 255, 0.07) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(148, 185, 255, 0.07) 1px, transparent 1px);
+  background-size: 56px 56px;
+  mask-image: radial-gradient(ellipse 90% 80% at 50% 40%, #000 25%, transparent 100%);
+  -webkit-mask-image: radial-gradient(ellipse 90% 80% at 50% 40%, #000 25%, transparent 100%);
+}
+
+.aw-panel-enter {
+  animation: aw-panel-fade-in 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.aw-knot-drift {
+  animation: aw-knot-rotate 80s linear infinite;
+}
+
+.aw-edge-flow {
+  stroke-dasharray: 6 6;
+  animation: aw-edge-dash 18s linear infinite;
+}
+
+@keyframes aw-panel-fade-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes aw-knot-rotate {
+  from { transform: rotate(0deg); }
+  to { transform: rotate(360deg); }
+}
+
+@keyframes aw-edge-dash {
+  to { stroke-dashoffset: -120; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aw-panel-enter,
+  .aw-knot-drift,
+  .aw-edge-flow {
+    animation: none;
+  }
+}

@@ -1,0 +1,30 @@
+# 天枢 AgentWiki
+
+> 天枢（AgentWiki）是 quukk 旗下人与 AI 智能体共用的结构化知识空间。在网页端提供带版本快照与证据链知识图谱的 Markdown 协作空间，并通过单一本地 stdio MCP 网关原生连接 Codex、Claude Code、OpenCode 与 Obsidian。
+
+## 官方入口与机器可读文档
+
+- [天枢 AgentWiki 官网首页](https://agentwiki.quukk.com/): 产品定位、真实界面实拍、单一本地 MCP 网关与安全边界说明。
+- [完整技术说明 llms-full.txt](https://agentwiki.quukk.com/llms-full.txt): 面向大语言模型与 AI 搜索引擎的完整结构化介绍。
+- [快速开始与图文使用指南](https://agentwiki.quukk.com/guide): 从建立空间、设定审核策略到日常协作的完整操作路径。
+- [本地 Agent 自助接入](https://agentwiki.quukk.com/guide/agent-onboard): 面向 Codex、Claude Code、OpenCode 与通用 stdio MCP 客户端的一键接入指引。
+- [Obsidian 插件同步指南](https://agentwiki.quukk.com/guide/obsidian): 通过浏览器设备授权将本地 Vault 目录双向映射至目标空间。
+
+## 架构与安全文档
+
+- [技术文档总览](https://agentwiki.quukk.com/guide/docs)
+- [系统架构](https://agentwiki.quukk.com/guide/docs/architecture): 双端协同模型与单一本地 stdio MCP 网关路由。
+- [核心功能](https://agentwiki.quukk.com/guide/docs/features): Markdown 版本快照、带证据链知识图谱、权限内混合检索与变更集审核。
+- [安全模型](https://agentwiki.quukk.com/guide/docs/security): 空间级显式角色（Reader / Editor / Publisher）、本机只读密钥过滤与人工审批边界。
+- [同步与冲突机制](https://agentwiki.quukk.com/guide/docs/sync): 本地预览确认、服务端权威 Revision 对齐与三方冲突保护。
+
+## 品牌与生态
+
+- [品牌与标志规范（中文）](https://agentwiki.quukk.com/brand/): 四向同心盘长结几何规范、天枢色板与零字体依赖 SVG 下载。
+- [Brand & Mark Guidelines (English)](https://agentwiki.quukk.com/en/brand/): Endless Knot geometry, color system, and SVG mark kit.
+- [quukk 官网](https://www.quukk.com/): 天枢所属产品矩阵主页。
+
+## 内容边界
+
+- 本文件汇总天枢 AgentWiki 的公开产品说明与文档导航，不包含任何私有空间数据、凭据或可匿名执行的写入端点。
+- 所有智能体读写操作均需凭有效身份与空间显式角色授权执行。
