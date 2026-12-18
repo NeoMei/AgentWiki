@@ -232,15 +232,23 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
 
     const buyBtn = screen.getByRole('button', { name: /购买积分包|Buy Pack/i });
     fireEvent.click(buyBtn);
+
+    // Must require explicit confirmation before debiting funded wallet
+    const confirmBtn = screen.getByRole('button', { name: /确认支付|Confirm Payment/i });
+    fireEvent.click(confirmBtn);
     await screen.findByText('Temporary upstream timeout');
 
-    // Second click retries with the exact same idempotencyKey
-    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    // Second click on confirm retries with the exact same idempotencyKey
+    fireEvent.click(screen.getByRole('button', { name: /确认支付|Confirm Payment/i }));
     await waitFor(() => {
       expect(seenKeys).toHaveLength(2);
     });
     expect(seenKeys[0]).toMatch(/^[0-9a-f-]{36}$/i);
     expect(seenKeys[1]).toBe(seenKeys[0]);
+
+    // After success, the credit pack enters post-purchase cooldown and cannot be double-clicked
+    const cooldownBtn = await screen.findByRole('button', { name: /已购买（\d+s 后可再购）|Purchased \(\d+s\)/i });
+    expect(cooldownBtn).toBeDisabled();
   });
 
   it('opens BillingModal for a pre-upgrade logged-in user (no authSource) and upgrades session in-place after inline verification', async () => {
@@ -613,5 +621,135 @@ describe('Seamless UniHub frontend auth & in-app billing', () => {
     const disabledButtons = screen.getAllByRole('button', { name: /需企业采购权限/ });
     expect(disabledButtons).toHaveLength(2);
     disabledButtons.forEach((btn) => expect(btn).toBeDisabled());
+  });
+
+  it('requires confirmation before charging funded credit pack, blocks same-tick double-clicks, and honors cooldown', async () => {
+    const fundedEnterpriseStore = {
+      account: { id: 'acc_ent_1', name: 'quukk', kind: 'enterprise' as const, canPurchase: true, canRecharge: true },
+      currency: 'CNY',
+      versionId: 'ver_ent_1',
+      availableCredits: 3200,
+      heldCredits: 0,
+      availableUnits: '3200000000',
+      walletMinor: 162300,
+      walletYuan: '1623.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'ent_pack_30000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 54800, packCredits: 30000 },
+          display: { name: '企业共享池加量包 · 30,000 积分', description: '180 天有效', benefits: ['30,000 积分'] },
+        },
+      ],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: fundedEnterpriseStore } as any);
+    let resolveCheckout: ((val: any) => void) | null = null;
+    const postSpy = vi.spyOn(api, 'post').mockImplementation((url: string) => {
+      if (url === '/billing/checkout') {
+        return new Promise((resolve) => {
+          resolveCheckout = resolve;
+        }) as any;
+      }
+      throw new Error('Unexpected POST ' + url);
+    });
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={fundedEnterpriseStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    // First click opens inline confirmation without sending a request
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    expect(postSpy).not.toHaveBeenCalled();
+    expect(screen.getByText(/确认从「quukk」钱包扣除/)).toBeInTheDocument();
+
+    // Cancel closes confirmation without charging
+    fireEvent.click(screen.getByRole('button', { name: /取消|Cancel/i }));
+    expect(postSpy).not.toHaveBeenCalled();
+
+    // Open confirmation again and fire two rapid clicks on Confirm in the same tick
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    const confirmBtn = screen.getByRole('button', { name: /确认支付|Confirm Payment/i });
+    fireEvent.click(confirmBtn);
+    fireEvent.click(confirmBtn);
+    expect(postSpy).toHaveBeenCalledTimes(1);
+
+    // Finish checkout -> button switches to cooldown state
+    resolveCheckout!({
+      data: {
+        order: { id: 'ord_pack_1' },
+        store: { ...fundedEnterpriseStore, walletMinor: 107500, walletYuan: '1075.00' },
+      },
+    });
+    const cooldownBtn = await screen.findByRole('button', { name: /已购买（\d+s 后可再购）|Purchased \(\d+s\)/i });
+    expect(cooldownBtn).toBeDisabled();
+    fireEvent.click(cooldownBtn);
+    expect(postSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('handles 409 DUPLICATE_CHECKOUT_COOLDOWN by displaying the error and locking the pack button', async () => {
+    const fundedStore = {
+      account: { id: 'acc_1', name: '个人账户', kind: 'personal' as const },
+      currency: 'CNY',
+      versionId: 'ver_1',
+      availableCredits: 100,
+      heldCredits: 0,
+      availableUnits: '100000000',
+      walletMinor: 50000,
+      walletYuan: '500.00',
+      walletFrozen: false,
+      creditPacks: [
+        {
+          tierId: 'pack_1000',
+          productType: 'credit_pack',
+          rule: { priceMinor: 990, packCredits: 1000 },
+          display: { name: '轻量体验包 · 1,000 积分', description: '90 天有效', benefits: ['1,000 积分'] },
+        },
+      ],
+      memberships: [],
+      activeSubscriptions: [],
+      providers: ['wechat'],
+      orders: [],
+    };
+
+    vi.spyOn(api, 'get').mockResolvedValue({ data: fundedStore } as any);
+    vi.spyOn(api, 'post').mockRejectedValue({
+      response: {
+        status: 409,
+        data: {
+          errorCode: 'DUPLICATE_CHECKOUT_COOLDOWN',
+          message: '刚刚已成功提交同款积分包订单，请勿重复点击；如需再次购买请稍后重试',
+          details: { retryAfterSeconds: 12 },
+        },
+      },
+    });
+
+    render(
+      <LanguageProvider>
+        <BillingModal
+          initialStore={fundedStore}
+          onClose={() => {}}
+          onStoreUpdated={() => {}}
+        />
+      </LanguageProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /购买积分包|Buy Pack/i }));
+    fireEvent.click(screen.getByRole('button', { name: /确认支付|Confirm Payment/i }));
+
+    await screen.findByText(/刚刚已成功提交同款积分包订单/);
+    const cooldownBtn = await screen.findByRole('button', { name: /已购买（\d+s 后可再购）|Purchased \(\d+s\)/i });
+    expect(cooldownBtn).toBeDisabled();
   });
 });

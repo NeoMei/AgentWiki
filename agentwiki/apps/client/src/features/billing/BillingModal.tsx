@@ -136,6 +136,10 @@ export const BillingModal: React.FC<{
   const [loading, setLoading] = useState(!initialStore);
   const [authRequiredError, setAuthRequiredError] = useState(false);
   const [buyingTier, setBuyingTier] = useState('');
+  const [confirmingPackTier, setConfirmingPackTier] = useState<string | null>(null);
+  const [fulfillingTier, setFulfillingTier] = useState('');
+  const [packCooldownUntil, setPackCooldownUntil] = useState<Record<string, number>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [error, setError] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
 
@@ -154,10 +158,18 @@ export const BillingModal: React.FC<{
   const fulfillTimerRef = useRef<number | null>(null);
   const initialTokenRef = useRef<string | null>(token);
   const checkoutIntentRef = useRef<{ versionId: string; tierId: string; key: string } | null>(null);
+  const checkoutInFlightRef = useRef(false);
   const pendingPurchaseRef = useRef<PendingPurchase | null>(null);
   const autoCompletingRef = useRef(false);
   const qrRequestSeqRef = useRef(0);
   const needsUniHubAuth = Boolean(store?.authRequired || authRequiredError);
+
+  const hasActivePackCooldown = Object.values(packCooldownUntil).some((until) => until > nowMs);
+  useEffect(() => {
+    if (!hasActivePackCooldown) return undefined;
+    const timer = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(timer);
+  }, [hasActivePackCooldown]);
 
   useEffect(() => {
     pendingPurchaseRef.current = pendingPurchase;
@@ -362,9 +374,13 @@ export const BillingModal: React.FC<{
   const handleBuyCard = async (
     card: any,
     isUpgrade = false,
-    options?: { skipBalanceCheck?: boolean },
+    options?: { skipBalanceCheck?: boolean; confirmed?: boolean },
   ) => {
-    if (!store?.versionId || buyingTier) return;
+    if (!store?.versionId || buyingTier || checkoutInFlightRef.current) return;
+    const isCreditPack = card?.productType === 'credit_pack';
+    if (isCreditPack && !options?.skipBalanceCheck && ((packCooldownUntil[card.tierId] ?? 0) > Date.now() || fulfillingTier === card.tierId)) {
+      return;
+    }
     setError('');
     if (!options?.skipBalanceCheck) setSuccessMsg('');
 
@@ -373,10 +389,17 @@ export const BillingModal: React.FC<{
     const cardName = card.display?.name || card.name || card.tierId;
 
     if (!options?.skipBalanceCheck && walletMinor < priceMinor) {
+      setConfirmingPackTier(null);
       startDirectPaymentForCard(card, isUpgrade, priceMinor, walletMinor);
       return;
     }
 
+    if (isCreditPack && !options?.skipBalanceCheck && !options?.confirmed) {
+      setConfirmingPackTier(card.tierId);
+      return;
+    }
+
+    checkoutInFlightRef.current = true;
     setBuyingTier(card.tierId);
     const idempotencyKey = getOrCreateCheckoutKey(store.versionId, card.tierId);
     try {
@@ -389,6 +412,7 @@ export const BillingModal: React.FC<{
         idempotencyKey,
       });
       checkoutIntentRef.current = null;
+      setConfirmingPackTier(null);
       const latestStore = res.data?.store || (await loadStore(true));
       if (res.data?.store) {
         setStore(res.data.store);
@@ -399,6 +423,12 @@ export const BillingModal: React.FC<{
       setActiveTopup(null);
       setTab('plans');
 
+      if (isCreditPack) {
+        const now = Date.now();
+        setNowMs(now);
+        setPackCooldownUntil((prev) => ({ ...prev, [card.tierId]: now + 15_000 }));
+      }
+
       const orderId = res.data?.order?.order?.id || res.data?.order?.id || null;
       const stillPending = Boolean(
         res.data?.fulfillmentPending
@@ -406,6 +436,7 @@ export const BillingModal: React.FC<{
       );
 
       if (stillPending) {
+        setFulfillingTier(card.tierId);
         setSuccessMsg(
           zh
             ? `订单已支付，正在同步「${cardName}」套餐配额与 AI 积分…`
@@ -425,6 +456,7 @@ export const BillingModal: React.FC<{
               window.clearInterval(fulfillTimerRef.current);
               fulfillTimerRef.current = null;
             }
+            setFulfillingTier('');
             if (done) {
               setSuccessMsg(
                 zh
@@ -435,6 +467,7 @@ export const BillingModal: React.FC<{
           }
         }, 1_500);
       } else {
+        setFulfillingTier('');
         setSuccessMsg(
           zh
             ? `已成功${isUpgrade ? '升级至' : '开通'}「${cardName}」，套餐配额与 AI 积分已实时生效！`
@@ -448,17 +481,27 @@ export const BillingModal: React.FC<{
       }
       const code = err?.response?.data?.errorCode;
       if (code === 'UNIHUB_AUTH_REQUIRED') {
+        setConfirmingPackTier(null);
         setAuthRequiredError(true);
         return;
       }
       if (code === 'WALLET_INSUFFICIENT_FUNDS') {
+        setConfirmingPackTier(null);
         const neededMinor = Number(err?.response?.data?.details?.amountMinor ?? priceMinor);
         const availableMinor = Number(err?.response?.data?.details?.availableMinor ?? walletMinor);
         startDirectPaymentForCard(card, isUpgrade, neededMinor, availableMinor);
         return;
       }
+      if (code === 'DUPLICATE_CHECKOUT_COOLDOWN') {
+        setConfirmingPackTier(null);
+        const retrySec = Math.max(1, Number(err?.response?.data?.details?.retryAfterSeconds) || 15);
+        const now = Date.now();
+        setNowMs(now);
+        setPackCooldownUntil((prev) => ({ ...prev, [card.tierId]: now + retrySec * 1000 }));
+      }
       setError(err?.response?.data?.message || (zh ? '购买失败，请稍后重试' : 'Purchase failed, please try again'));
     } finally {
+      checkoutInFlightRef.current = false;
       setBuyingTier('');
     }
   };
@@ -838,22 +881,64 @@ export const BillingModal: React.FC<{
                             </ul>
                           ) : null}
                         </div>
-                        <button
-                          type="button"
-                          disabled={Boolean(buyingTier) || purchaseForbidden}
-                          onClick={() => void handleBuyCard(card)}
-                          className={`mt-4 w-full rounded-lg border py-2 text-sm font-medium disabled:opacity-50 ${
-                            purchaseForbidden
-                              ? 'border-gray-200 bg-gray-100 text-gray-500 cursor-not-allowed'
-                              : 'border-blue-600 bg-white text-blue-600 hover:bg-blue-50'
-                          }`}
-                        >
-                          {buyingTier === card.tierId
-                            ? (zh ? '购买中…' : 'Purchasing...')
-                            : purchaseForbidden
-                              ? (zh ? '需企业采购权限' : 'Purchase Permission Required')
-                              : (zh ? '购买积分包' : 'Buy Pack')}
-                        </button>
+                        {confirmingPackTier === card.tierId && !purchaseForbidden ? (
+                          <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-2.5">
+                            <p className="text-xs leading-relaxed text-amber-900">
+                              {zh
+                                ? `确认从「${store.account?.name || (isEnterpriseAccount ? '企业账户' : '个人账户')}」钱包扣除 ${formatMoney(effectiveMinor, currency)} 购买？扣款后余额 ${formatMoney(Math.max(0, Number(store.walletMinor || 0) - effectiveMinor), currency)}。`
+                                : `Confirm debiting ${formatMoney(effectiveMinor, currency)} from "${store.account?.name || (isEnterpriseAccount ? 'Enterprise' : 'Personal')}" wallet? Balance after: ${formatMoney(Math.max(0, Number(store.walletMinor || 0) - effectiveMinor), currency)}.`}
+                            </p>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                disabled={Boolean(buyingTier)}
+                                onClick={() => void handleBuyCard(card, false, { confirmed: true })}
+                                className="flex-1 rounded-lg bg-blue-600 py-1.5 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
+                              >
+                                {buyingTier === card.tierId
+                                  ? (zh ? '支付中…' : 'Paying...')
+                                  : (zh ? '确认支付' : 'Confirm Payment')}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={Boolean(buyingTier)}
+                                onClick={() => {
+                                  setConfirmingPackTier(null);
+                                  checkoutIntentRef.current = null;
+                                }}
+                                className="rounded-lg border border-gray-300 bg-white px-3 py-1.5 text-xs font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+                              >
+                                {zh ? '取消' : 'Cancel'}
+                              </button>
+                            </div>
+                          </div>
+                        ) : (() => {
+                          const cooldownSec = Math.max(0, Math.ceil(((packCooldownUntil[card.tierId] ?? 0) - nowMs) / 1000));
+                          const isSyncing = fulfillingTier === card.tierId;
+                          const isLocked = Boolean(buyingTier) || purchaseForbidden || isSyncing || cooldownSec > 0;
+                          return (
+                            <button
+                              type="button"
+                              disabled={isLocked}
+                              onClick={() => void handleBuyCard(card)}
+                              className={`mt-4 w-full rounded-lg border py-2 text-sm font-medium disabled:opacity-50 ${
+                                purchaseForbidden || isSyncing || cooldownSec > 0
+                                  ? 'border-gray-200 bg-gray-100 text-gray-500 cursor-not-allowed'
+                                  : 'border-blue-600 bg-white text-blue-600 hover:bg-blue-50'
+                              }`}
+                            >
+                              {buyingTier === card.tierId
+                                ? (zh ? '购买中…' : 'Purchasing...')
+                                : isSyncing
+                                  ? (zh ? '积分同步中…' : 'Syncing credits...')
+                                  : cooldownSec > 0
+                                    ? (zh ? `已购买（${cooldownSec}s 后可再购）` : `Purchased (${cooldownSec}s)`)
+                                    : purchaseForbidden
+                                      ? (zh ? '需企业采购权限' : 'Purchase Permission Required')
+                                      : (zh ? '购买积分包' : 'Buy Pack')}
+                            </button>
+                          );
+                        })()}
                       </div>
                     );
                   })}
