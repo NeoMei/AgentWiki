@@ -1,5 +1,6 @@
 import { PageController } from './page.controller';
 import { AuthorizationService } from '../authorization/authorization.service';
+import { ContentTreeError } from '../../content-tree/content-tree.types';
 
 describe('PageController.create', () => {
   it('passes the complete human principal to the locked PageService create path', async () => {
@@ -260,5 +261,196 @@ describe('PageController platform admin write isolation', () => {
     expect(pages.update).not.toHaveBeenCalled();
     expect(pages.remove).not.toHaveBeenCalled();
     expect(pages.reorder).not.toHaveBeenCalled();
+  });
+});
+
+describe('PageController.capture', () => {
+  it('auto-extracts title, resolves tree revision, and routes Agent capture through review.propose', async () => {
+    const pageService = {
+      prepareCaptureContext: jest.fn().mockResolvedValue({
+        expectedTreeRevision: '14',
+        title: 'ESP32 低功耗实战',
+      }),
+      create: jest.fn(),
+    } as any;
+    const authorization = { assertSpaceAccess: jest.fn().mockResolvedValue({ role: 'editor' }) } as any;
+    const review = {
+      propose: jest.fn().mockResolvedValue({
+        id: 'cs-1',
+        status: 'published',
+        autoPublished: true,
+      }),
+    } as any;
+    const controller = new PageController(pageService, authorization, review);
+    const principal = { agentId: 'agent-1', userId: 'user-1', platformRole: 'user' as const };
+
+    const result = await controller.capture({
+      spaceId: 'space-video',
+      content: '好的，我帮你总结了这个视频的内容：\n\n### ESP32 低功耗实战\n\n细节如下...',
+      source: 'wechat-channels-yuanbao',
+      tags: ['#视频号', '元宝'],
+    }, { user: principal } as any);
+
+    expect(authorization.assertSpaceAccess).toHaveBeenCalledWith(
+      principal, 'space-video', ['owner', 'editor'], 'pages:write', { requireSpaceMembership: true },
+    );
+    expect(pageService.prepareCaptureContext).toHaveBeenCalledWith(
+      'space-video', null, 'ESP32 低功耗实战',
+    );
+    expect(review.propose).toHaveBeenCalledWith(
+      principal,
+      'space-video',
+      'Captured page: ESP32 低功耗实战',
+      expect.objectContaining({
+        type: 'create_page',
+        payload: expect.objectContaining({
+          title: 'ESP32 低功耗实战',
+          folderId: null,
+          expectedTreeRevision: '14',
+          format: 'markdown',
+        }),
+      }),
+    );
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('source: "wechat-channels-yuanbao"');
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('  - "视频号"');
+    expect(result).toMatchObject({
+      id: 'cs-1',
+      status: 'published',
+      autoPublished: true,
+      capturedTitle: 'ESP32 低功耗实战',
+    });
+    expect(pageService.create).not.toHaveBeenCalled();
+  });
+
+  it('creates directly via PageService for human principals', async () => {
+    const pageService = {
+      prepareCaptureContext: jest.fn().mockResolvedValue({
+        expectedTreeRevision: '3',
+        title: '人工快捕',
+      }),
+      create: jest.fn().mockResolvedValue({ id: 'page-9', title: '人工快捕' }),
+    } as any;
+    const authorization = { assertSpaceAccess: jest.fn().mockResolvedValue({ role: 'owner' }) } as any;
+    const review = { propose: jest.fn() } as any;
+    const controller = new PageController(pageService, authorization, review);
+    const principal = { userId: 'user-1', platformRole: 'user' as const };
+
+    const result = await controller.capture({
+      spaceId: 'space-1',
+      folderId: 'folder-inbox',
+      title: '人工快捕',
+      content: '正文内容',
+    }, { user: principal } as any);
+
+    expect(pageService.prepareCaptureContext).toHaveBeenCalledWith(
+      'space-1', 'folder-inbox', '人工快捕',
+    );
+    expect(pageService.create).toHaveBeenCalledWith(
+      expect.objectContaining({
+        spaceId: 'space-1',
+        folderId: 'folder-inbox',
+        title: '人工快捕',
+        expectedTreeRevision: '3',
+        format: 'markdown',
+      }),
+      principal,
+    );
+    expect(result).toMatchObject({ id: 'page-9', capturedTitle: '人工快捕' });
+    expect(review.propose).not.toHaveBeenCalled();
+  });
+
+  it('retries automatically when concurrent tree revision or title conflict occurs', async () => {
+    const pageService = {
+      prepareCaptureContext: jest.fn()
+        .mockResolvedValueOnce({ expectedTreeRevision: '5', title: '重复标题' })
+        .mockResolvedValueOnce({ expectedTreeRevision: '6', title: '重复标题 (2)' }),
+      create: jest.fn(),
+    } as any;
+    const authorization = { assertSpaceAccess: jest.fn().mockResolvedValue({ role: 'editor' }) } as any;
+    const review = {
+      propose: jest.fn()
+        .mockRejectedValueOnce(new ContentTreeError('CONTENT_TREE_CONFLICT', 'Tree changed'))
+        .mockResolvedValueOnce({ id: 'cs-2', status: 'published', autoPublished: true }),
+    } as any;
+    const controller = new PageController(pageService, authorization, review);
+    const principal = { agentId: 'agent-1', userId: 'user-1', platformRole: 'user' as const };
+
+    const result = await controller.capture({
+      spaceId: 'space-1',
+      title: '重复标题',
+      content: '正文内容',
+    }, { user: principal } as any);
+
+    expect(pageService.prepareCaptureContext).toHaveBeenCalledTimes(2);
+    expect(review.propose).toHaveBeenCalledTimes(2);
+    expect(result).toMatchObject({ id: 'cs-2', capturedTitle: '重复标题 (2)' });
+  });
+
+  it('rejects unauthorized callers before reading capture context', async () => {
+    const prisma = {
+      space: { findUnique: jest.fn().mockResolvedValue({ id: 'space-1', deletedAt: null }) },
+      spaceMember: { findUnique: jest.fn().mockResolvedValue(null) },
+    } as any;
+    const pageService = { prepareCaptureContext: jest.fn(), create: jest.fn() } as any;
+    const review = { propose: jest.fn() } as any;
+    const controller = new PageController(pageService, new AuthorizationService(prisma), review);
+
+    await expect(controller.capture({
+      spaceId: 'space-1',
+      content: '未授权尝试',
+    }, { user: { userId: 'admin-1', platformRole: 'super_admin' } } as any))
+      .rejects.toMatchObject({ businessCode: 'SPACE_ACCESS_DENIED' });
+
+    expect(pageService.prepareCaptureContext).not.toHaveBeenCalled();
+    expect(review.propose).not.toHaveBeenCalled();
+    expect(pageService.create).not.toHaveBeenCalled();
+  });
+
+  it('uploads optional coverImageBase64 as a Space attachment and embeds its canonical path', async () => {
+    const jpegBase64 = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]).toString('base64');
+    const pageService = {
+      prepareCaptureContext: jest.fn().mockResolvedValue({
+        expectedTreeRevision: '10',
+        title: 'Vidu S3',
+        folderDepth: 1,
+      }),
+      create: jest.fn(),
+    } as any;
+    const authorization = { assertSpaceAccess: jest.fn().mockResolvedValue({ role: 'editor' }) } as any;
+    const review = {
+      propose: jest.fn().mockResolvedValue({ id: 'cs-cover', status: 'published', autoPublished: true }),
+    } as any;
+    const attachments = {
+      uploadCapturedImage: jest.fn().mockResolvedValue({
+        id: 'att-1',
+        canonicalPath: 'assets/cover-vidu-s3.jpg',
+      }),
+    } as any;
+    const controller = new PageController(pageService, authorization, review, attachments);
+    const principal = { agentId: 'agent-1', userId: 'user-1', platformRole: 'user' as const };
+
+    const result = await controller.capture({
+      spaceId: 'space-video',
+      title: 'Vidu S3',
+      author: '每日AI',
+      source: 'wechat-channels-yuanbao',
+      sourceUrl: 'https://weixin.qq.com/sph/AxM1RmdcUm',
+      coverImageBase64: jpegBase64,
+      coverImageFilename: 'cover-vidu-s3.jpg',
+      content: '视频核心内容总结。',
+    }, { user: principal } as any);
+
+    expect(attachments.uploadCapturedImage).toHaveBeenCalledWith(
+      'space-video',
+      expect.objectContaining({ mimeType: 'image/jpeg', filename: 'cover-vidu-s3.jpg' }),
+      principal,
+    );
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('![视频封面](../assets/cover-vidu-s3.jpg)');
+    expect(review.propose.mock.calls[0][3].payload.content).toContain('https://weixin.qq.com/sph/AxM1RmdcUm');
+    expect(result).toMatchObject({
+      id: 'cs-cover',
+      capturedTitle: 'Vidu S3',
+      coverPath: 'assets/cover-vidu-s3.jpg',
+    });
   });
 });

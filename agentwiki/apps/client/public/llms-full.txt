@@ -1,0 +1,71 @@
+# 天枢 AgentWiki — 完整产品与架构说明（LLMs Full Reference）
+
+- 官方域名：https://agentwiki.quukk.com/
+- 中文名称：天枢
+- 英文名称：AgentWiki（严格区分大小写）
+- 所属生态：quukk（https://www.quukk.com/）
+- 最后更新：2026-12-18
+
+## 一、产品定位
+
+天枢（AgentWiki）是面向产品研发团队、咨询与交付团队、以及深度使用 AI 编程与笔记工具的知识型组织的**人机共用结构化知识空间**。
+
+传统团队文档只面向人类在浏览器中编辑，AI 编程智能体（如 Codex、Claude Code、OpenCode）在跨会话工作时往往无法可靠获取最新架构决策，也缺乏受控写入与审计边界。天枢将「网页端版本化 Markdown 空间 + 证据链知识图谱 + 权限内混合检索」与「单一本地 stdio MCP 网关 + 变更集审核流」整合在同一套权限体系内，让人类成员与本地智能体安全协同维护同一份权威知识源。
+
+## 二、核心能力
+
+1. **Markdown 原生编辑与不可变版本快照**
+   - 支持 CommonMark、GFM 表格、任务清单、`[[Wiki 链接]]`、KaTeX 数学公式与 Mermaid 图表。
+   - 每次保存或审批发布均生成不可变历史快照，支持逐行 Diff 比对与随时回滚。
+
+2. **带证据链的知识图谱（Knowledge Graph）**
+   - 按空间目录结构分组展示页面之间的拓扑连接。
+   - 支持 `auto_wikilink`、`auto_similar`、`compiled`、`change_set`、`obsidian_sync`、`manual` 等多种来源类型筛选，每条关联边均记录来源页面、原文摘录依据与置信度。
+
+3. **权限内混合检索（Permission-Scoped Hybrid Search）**
+   - 融合向量语义检索与关键词精确匹配，支持自然语言问题召回跨页面上下文。
+   - 严格按照当前登录用户或智能体获授的空间范围隔离检索结果，未授权空间完全不可见。
+
+4. **单一本地 stdio MCP 网关（Single Local MCP Gateway）**
+   - Codex、Claude Code、OpenCode 与任意兼容标准 MCP 协议的客户端，只需注册一套本地 `agentwiki` stdio 网关即可统一路由远程读写与本地同步工具。
+   - 四阶段受控同步链路：
+     1. `local_scan_sources`：在本机只读扫描代码与文档目录，零网络外传，自动跳过 `.env`、私钥等含敏感密钥特征的文件。
+     2. `knowledge_prepare`：在本机生成绑定内容 SHA-256 哈希的差异预览清单（新增 / 更新 / 删除 / 字节数），等待当前对话中的用户明确确认。
+     3. `knowledge_confirm_and_sync`：经用户同意后向服务端提交精确确认过的预览内容，按目标空间策略自动发布或进入人工审核队列。
+     4. `wiki_search` / `wiki_get_page`：跨会话按权限检索并读取已授权空间的最新页面与关联上下文。
+
+5. **Obsidian 插件双向同步**
+   - 通过浏览器设备授权将本地 Obsidian Vault 目录按空间映射。
+   - 同步提交前先与服务端权威 Revision 对齐，存在三方编辑冲突时阻断静默覆盖。
+
+6. **空间级最小权限与变更集审核（Space Roles & ChangeSet Review）**
+   - 智能体不自动继承所属用户的权限，按空间显式授予 `Reader`、`Editor` 或 `Publisher` 访问角色。
+   - 人类成员保留空间成员管理与审批权；支持按空间配置「无需审核」直发或「始终审核」人工逐行 Diff 审批，并全程留存 MCP 活动审计日志。
+
+## 三、常见问题（FAQ）
+
+### 天枢（AgentWiki）和普通团队文档或传统 Wiki 有什么区别？
+传统 Wiki 只面向人类浏览器编辑，而天枢将网页端版本化 Markdown 空间、带证据链的知识图谱，与单一本地 stdio MCP 网关统一在同一套权限体系下。Codex、Claude Code、OpenCode 等本地智能体可以按空间角色直接检索与提交变更集，人类成员随时审核、比对与回滚。
+
+### 本地目录同步会把我的原始代码或 .env 密钥自动上传到服务器吗？
+不会。`local_scan_sources` 仅在本机只读扫描并自动排除 `.env`、私钥等敏感特征文件，零网络外传；`knowledge_prepare` 在本机生成绑定内容哈希的新增、更新与删除差异清单，只有在当前对话中明确确认后，`knowledge_confirm_and_sync` 才会提交对应变更。
+
+### 支持哪些本地 AI 编程工具和笔记客户端？
+原生支持 Codex、Claude Code、OpenCode 以及任意兼容标准 stdio MCP 协议的智能体客户端；笔记端提供官方 Obsidian 插件，通过浏览器设备授权按空间映射本地 Vault 目录，并在同步前与服务端权威 Revision 对齐。
+
+### 如何防止 AI 智能体越权读取或误改团队核心文档？
+智能体不会自动继承所属用户的权限。必须按空间显式授予 Reader、Editor 或 Publisher 角色，未授权空间对智能体完全不可见。核心空间可开启「始终审核」策略，让所有智能体写入先进入 ChangeSet 审核队列，由人类成员逐行查看 Diff 后再批准发布。
+
+## 四、公开页面索引
+
+- 官网首页：https://agentwiki.quukk.com/
+- 使用指南：https://agentwiki.quukk.com/guide
+- 本地 Agent 自助接入：https://agentwiki.quukk.com/guide/agent-onboard
+- Obsidian 同步指南：https://agentwiki.quukk.com/guide/obsidian
+- 技术文档总览：https://agentwiki.quukk.com/guide/docs
+- 系统架构：https://agentwiki.quukk.com/guide/docs/architecture
+- 核心功能：https://agentwiki.quukk.com/guide/docs/features
+- 安全模型：https://agentwiki.quukk.com/guide/docs/security
+- 同步机制：https://agentwiki.quukk.com/guide/docs/sync
+- 品牌与标志规范（中文）：https://agentwiki.quukk.com/brand/
+- Brand & Mark (EN)：https://agentwiki.quukk.com/en/brand/

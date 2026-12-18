@@ -9,6 +9,7 @@ import { ReviewModule } from '../../review/review.module';
 import { KnowledgeGraphModule } from '../../knowledge-graph/knowledge-graph.module';
 import { PageTemplateModule } from '../../page-templates/page-template.module';
 import { ContentTreeModule } from '../../content-tree/content-tree.module';
+import { AttachmentModule } from '../../attachments/attachment.module';
 
 @Module({
   imports: [SourceFreshnessModule,
@@ -19,6 +20,7 @@ import { ContentTreeModule } from '../../content-tree/content-tree.module';
     KnowledgeGraphModule,
     PageTemplateModule,
     ContentTreeModule,
+    AttachmentModule,
   ],
   controllers: [PageController],
   providers: [PageService],

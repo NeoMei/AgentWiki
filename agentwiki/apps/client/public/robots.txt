@@ -1,0 +1,48 @@
+# https://agentwiki.quukk.com/robots.txt
+# 天枢 AgentWiki — Shared structured knowledge workspace for people and Agents
+
+User-agent: *
+Allow: /
+Allow: /guide
+Allow: /brand/
+Allow: /en/brand/
+Allow: /llms.txt
+Allow: /llms-full.txt
+Allow: /screenshots/
+Disallow: /api/
+Disallow: /socket.io/
+Disallow: /dashboard
+Disallow: /spaces/
+Disallow: /pages/
+Disallow: /agents
+Disallow: /review
+Disallow: /search
+Disallow: /notifications
+Disallow: /profile
+Disallow: /admin
+Disallow: /unihub
+Disallow: /change-password
+Disallow: /onboard/device
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: Baiduspider
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+Sitemap: https://agentwiki.quukk.com/sitemap.xml
